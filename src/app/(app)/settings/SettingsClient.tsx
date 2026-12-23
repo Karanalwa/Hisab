@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { saveSettings } from "@/actions/settings";
 import { seedDemoData } from "@/actions/seed";
 import { INDIAN_STATES } from "@/lib/states";
@@ -8,13 +8,15 @@ import type { Shop } from "@/lib/types";
 
 export default function SettingsClient({ shop }: { shop: Shop }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [seedBusy, setSeedBusy] = useState(false);
   const [err, setErr] = useState("");
   const [seedErr, setSeedErr] = useState("");
   const [toast, showToast] = useToast();
 
   async function submitSettings(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -24,7 +26,7 @@ export default function SettingsClient({ shop }: { shop: Shop }) {
     } catch (e) {
       setErr((e as Error).message || "Could not save settings.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
