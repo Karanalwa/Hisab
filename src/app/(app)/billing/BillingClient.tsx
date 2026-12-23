@@ -50,6 +50,7 @@ export default function BillingClient({ products, customers, shopState, edit, pr
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [restored, setRestored] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -220,10 +221,12 @@ export default function BillingClient({ products, customers, shopState, edit, pr
   }
 
   async function save() {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setErr("");
-    if (!cart.length) { setErr("Cart is empty — add at least one item."); return; }
+    if (!cart.length) { busyRef.current = false; setErr("Cart is empty — add at least one item."); return; }
     if (invalidLines.length) {
+      busyRef.current = false;
       setErr("Fix the highlighted lines: quantity must be above 0, price ₹0 or more, discount 0–100%.");
       return;
     }
@@ -232,6 +235,7 @@ export default function BillingClient({ products, customers, shopState, edit, pr
         `Not enough stock for: ${overStock.map((l) => `${l.name} (have ${availableFor(l.productId)}, billing ${l.qty})`).join(", ")}. ` +
           "Reduce the quantity or add stock first."
       );
+      busyRef.current = false;
       return;
     }
     setBusy(true);
@@ -258,7 +262,7 @@ export default function BillingClient({ products, customers, shopState, edit, pr
       router.push(`/invoices/${(inv as { id: string }).id}/print`);
     } catch (e) {
       setErr((e as Error).message || "Could not save the invoice.");
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
