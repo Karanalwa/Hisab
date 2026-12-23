@@ -1,5 +1,11 @@
 import type { Config } from "tailwindcss";
 
+/**
+ * Design tokens. The app mostly uses globals.css component classes + CSS
+ * variables (so light/dark themes swap in one place); these Tailwind tokens
+ * mirror the same palette/spacing for utility-class use.
+ * Text colours are chosen for WCAG AA contrast on white / slate-900.
+ */
 const config: Config = {
   content: ["./src/**/*.{ts,tsx}"],
   theme: {
@@ -13,17 +19,24 @@ const config: Config = {
           400: "#38bdf8",
           500: "#0ea5e9",
           600: "#0284c7",
-          700: "#0369a1",
+          700: "#0369a1", // AA for text on white
           800: "#075985",
           900: "#0c4a6e",
         },
         ink: "#0f172a",
-        muted: "#64748b",
+        muted: "#52637a", // AA for secondary text on white
         surface: "#f8fafc",
         line: "#e2e8f0",
-        danger: "#ef4444",
-        success: "#10b981",
-        warning: "#f59e0b",
+        danger: "#b91c1c", // AA text; #ef4444 kept for fills via CSS vars
+        success: "#047857", // AA text
+        warning: "#b45309", // AA text
+        info: "#1d4ed8",
+      },
+      fontFamily: {
+        sans: ["Inter", "Segoe UI", "Roboto", "system-ui", "-apple-system", "Arial", "sans-serif"],
+      },
+      spacing: {
+        touch: "2.75rem", // 44px minimum tap target
       },
       boxShadow: {
         card: "0 1px 3px rgba(15,23,42,.04), 0 1px 2px rgba(15,23,42,.06)",
