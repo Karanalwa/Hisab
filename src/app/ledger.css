@@ -63,3 +63,4 @@ table.tbl td {padding-block:.8rem}
 .counter-new-bill:active {transform:translateY(1px)}
 .content-pad h2,.auth-heading h1,.ledger-legal h1 {text-wrap:balance}
 table.tbl th {font-variant-numeric:tabular-nums}
+.tbl-wrap {position:relative}
