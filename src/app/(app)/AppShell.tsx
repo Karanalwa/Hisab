@@ -62,8 +62,10 @@ function isTyping() {
 
 export default function AppShell({
   shop,
+  shopRole,
   children,
 }: {
+  shopRole?: string;
   shop: { name: string; state: string; gstin: string };
   children: React.ReactNode;
 }) {
@@ -75,13 +77,15 @@ export default function AppShell({
 
   useEffect(() => { setOpen(false); }, [path]);
 
+  const viewer = shopRole === "viewer";
+  const nav = useMemo(() => NAV.filter(n => viewer ? ["/dashboard","/reports"].includes(n.href) : shopRole !== "manager" || n.href !== "/settings"), [viewer, shopRole]);
   const commands: Command[] = useMemo(() => [
-    ...NAV.map((n) => ({ id: n.href, label: n.label, hint: "Go to", keys: n.keys, perform: () => router.push(n.href) })),
-    { id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") },
+    ...nav.map((n) => ({ id: n.href, label: n.label, hint: "Go to", keys: n.keys, perform: () => router.push(n.href) })),
+    ...(!viewer ? [{ id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") }] : []),
     { id: "menu", label: "Toggle Menu", hint: "Action", keys: "m", perform: () => setOpen((o) => !o) },
     { id: "help", label: "Keyboard Shortcuts", hint: "Action", keys: "?", perform: () => setHelpOpen(true) },
     { id: "signout", label: "Sign Out", hint: "Action", perform: () => { void clearCachesThenSignOut(); } },
-  ], [router]);
+  ], [router, nav, viewer]);
 
   const onKey = useCallback((e: KeyboardEvent) => {
     // command palette toggle works everywhere
@@ -104,20 +108,20 @@ export default function AppShell({
       return;
     }
     if (e.key.toLowerCase() === "m") { setOpen((o) => !o); return; }
-    if (e.key.toLowerCase() === "n") { router.push("/billing"); return; }
+    if (!viewer && e.key.toLowerCase() === "n") { router.push("/billing"); return; }
 
     // g then a letter
     if (e.key.toLowerCase() === "g") {
       const handler = (e2: KeyboardEvent) => {
         const dest = GO[e2.key.toLowerCase()];
-        if (dest) { e2.preventDefault(); router.push(dest); }
+        if (dest && nav.some(n => n.href === dest)) { e2.preventDefault(); router.push(dest); }
         window.removeEventListener("keydown", handler, true);
         clearTimeout(timer);
       };
       const timer = setTimeout(() => window.removeEventListener("keydown", handler, true), 1000);
       window.addEventListener("keydown", handler, true);
     }
-  }, [cmdOpen, helpOpen, router]);
+  }, [cmdOpen, helpOpen, router, nav, viewer]);
 
   useEffect(() => {
     window.addEventListener("keydown", onKey);
@@ -138,9 +142,9 @@ export default function AppShell({
           </div>
         </div>
 
-        <Link className="counter-new-bill" href="/billing" onClick={() => setOpen(false)}><Icon name="billing" size={18} />New bill</Link>
+        {!viewer && <Link className="counter-new-bill" href="/billing" onClick={() => setOpen(false)}><Icon name="billing" size={18} />New bill</Link>}
         <nav aria-label="Shop workspace" style={{ flex: 1, padding: "8px 12px", overflow: "auto" }}>
-          {NAV.map((n) => {
+          {nav.map((n) => {
             const active = path === n.href || path.startsWith(n.href + "/");
             return (
               <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} className="workspace-link" data-section-start={["/products", "/reports"].includes(n.href) || undefined}>
@@ -196,11 +200,11 @@ export default function AppShell({
             </form>
           </div>
         </header>
-        <main className="content-pad">{children}</main>
+        <main className="content-pad">{viewer && !nav.some(n => path === n.href || path.startsWith(n.href + "/")) ? <p>Your viewer account can open the <Link href="/dashboard">dashboard</Link> and <Link href="/reports">reports</Link>.</p> : children}</main>
       </div>
 
       <nav className="bottom-nav no-print" aria-label="Main">
-        {BOTTOM_NAV.map((n) => {
+        {(viewer ? nav : BOTTOM_NAV).map((n) => {
           const active = path === n.href || path.startsWith(n.href + "/");
           return (
             <Link key={n.href} href={n.href} className={active ? "active" : undefined} aria-current={active ? "page" : undefined}>

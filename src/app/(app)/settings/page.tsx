@@ -1,9 +1,12 @@
+import { createClient } from "@/lib/supabase/server";
 import { getShop } from "@/lib/shop";
 import SettingsClient from "./SettingsClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
+  const permission = await (await createClient()).rpc("workspace_role");
+  if (permission.data && permission.data !== "owner") return <p>Shop settings are managed by the owner.</p>;
   const shop = await getShop();
   if (!shop) return null;
 

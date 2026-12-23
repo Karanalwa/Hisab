@@ -25,7 +25,7 @@ export async function setAccess(_: string, form: FormData): Promise<string> {
   const action = String(form.get("action"));
   if (!["shop", "user"].includes(kind) || !["block", "activate"].includes(action)) return "Invalid action.";
   const db = await createClient();
-  const { error } = await db.rpc("hisab_set_block", { kind, target_id: target, blocked: action === "block" });
+  const { error } = await db.rpc("manage_access", { reason:String(form.get("reason")||"").trim(), kind, target_id: target, blocked: action === "block" });
   if (error) return "Access could not be changed. Refresh the directory and check your permissions.";
   revalidatePath("/admin");
   return action === "block" ? "Access blocked." : "Access activated.";

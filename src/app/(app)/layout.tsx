@@ -6,16 +6,23 @@ import { getShop } from "@/lib/shop";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const shop = await getShop();
-  if (!shop) return <main className="admin-unavailable"><h1>Workspace unavailable</h1><p>Contact your administrator to check your access.</p><form action={signOut}><button className="btn">Sign out</button></form></main>;
-
   const db = await createClient();
-  const [notice, admin] = await Promise.all([
+  if (!shop) {
+    const denial = await db.rpc("workspace_denial");
+    return <main className="admin-unavailable"><h1>Workspace unavailable</h1><p>{denial.data || "Contact your administrator to check your access."}</p><a href="mailto:bit.karan.alwa@gmail.com">Contact support</a><form action={signOut}><button className="btn">Sign out</button></form></main>;
+
+  }
+  const [notice, admin, roleResult, scheduled] = await Promise.all([
     db.from("hisab_workspace_notice").select("message").eq("id", 1).maybeSingle(),
     db.from("hisab_admins").select("user_id").maybeSingle(),
+    db.rpc("workspace_role"), db.rpc("my_notices"),
   ]);
 
   return (
-    <AppShell shop={{ name: shop.name, state: shop.state, gstin: shop.gstin }}>
+    <AppShell shopRole={roleResult.data ?? undefined} shop={{ name: shop.name, state: shop.state, gstin: shop.gstin }}>
+      {roleResult.data === "owner" && <Link className="admin-entry" href="/team">Shop team</Link>}
+      {roleResult.data && <p className="shop-role">Shop role: {roleResult.data}</p>}
+      {(scheduled.data || []).map((text:string,i:number)=><aside key={i} className="workspace-notice">{text}</aside>)}
       {admin.data && <Link href="/admin" className="admin-entry">Platform administration</Link>}
       {notice.data?.message && <aside aria-label="Workspace notice" className="workspace-notice">{notice.data.message}</aside>}
       {children}

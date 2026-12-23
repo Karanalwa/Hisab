@@ -9,6 +9,7 @@ export default function AccessButton({ kind, id, label, blocked }: { kind: strin
   }}>
     <input type="hidden" name="kind" value={kind} /><input type="hidden" name="target" value={id} />
     <input type="hidden" name="action" value={blocked ? "activate" : "block"} />
+    <label>Reason<input name="reason" required maxLength={300} placeholder="Reason for change" /></label>
     <button className="btn btn-sm" disabled={pending}>{blocked ? "Activate" : "Block"}</button>
     {message && <small role="status">{message}</small>}
   </form>;
