@@ -21,6 +21,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
       ["g i", "Invoices"],
       ["g u", "Dues & Payments"],
       ["g r", "Cash Register"],
+      ["g e", "Expenses"],
       ["g p", "Products"],
       ["g s", "Stock In"],
       ["g c", "Customers"],
@@ -33,10 +34,10 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
 export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
   if (!open) return null;
   return (
-    <div onClick={onClose} role="dialog" aria-label="Keyboard shortcuts" className="modal-bg">
-      <div onClick={(e) => e.stopPropagation()} className="card" style={{ width: "100%", maxWidth: 580, padding: 28, maxHeight: "85vh", overflow: "auto" }}>
+    <div onClick={onClose} role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" className="modal-bg">
+      <div onClick={(e) => e.stopPropagation()} className="card modal-box" style={{ maxWidth: 580, padding: 28 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-          <h3 style={{ fontWeight: 800, fontSize: 18, letterSpacing: -0.2 }}>⌨️ Keyboard Shortcuts</h3>
+          <h3 style={{ fontWeight: 800, fontSize: 18, letterSpacing: -0.2 }}>Keyboard Shortcuts</h3>
           <button className="btn btn-sm" onClick={onClose}>Close (Esc)</button>
         </div>
         <div className="row-2" style={{ gap: 24 }}>
