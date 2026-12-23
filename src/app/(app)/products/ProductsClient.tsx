@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { saveProduct, deleteProduct } from "@/actions/products";
 import { saveStockAdjustment } from "@/actions/stockAdjustments";
 import { money } from "@/lib/gst";
@@ -28,6 +28,7 @@ export default function ProductsClient({
   const [form, setForm] = useState<Record<string, string>>(empty);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
 
@@ -45,7 +46,8 @@ export default function ProductsClient({
   const gstOptions = GST_SLABS.includes(Number(form.gst)) ? GST_SLABS : [...GST_SLABS, Number(form.gst) || 0];
 
   async function submitProduct(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -56,12 +58,13 @@ export default function ProductsClient({
     } catch (e) {
       setErr((e as Error).message || "Could not save the product.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
   async function submitAdjustment(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -72,7 +75,7 @@ export default function ProductsClient({
     } catch (e) {
       setErr((e as Error).message || "Could not adjust stock.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
