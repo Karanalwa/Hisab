@@ -41,3 +41,11 @@
 .store-features {background:var(--panel)}
 .feature-grid {column-gap:2.5rem}
 @media(max-width:720px){.store-hero {grid-template-columns:minmax(0,1fr)}}
+.store-hero .signup-terms {font-size:.83rem;margin:.8rem 0 0;max-width:40ch}
+.signup-terms a,.store-terms a {color:var(--brand);text-decoration:underline;text-underline-offset:.18em}
+.store-terms {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:2rem;padding-block:clamp(2rem,5vw,4.5rem);border-bottom:1px solid var(--line)}
+.store-terms h2 {font:500 clamp(2rem,4vw,3rem)/1.1 var(--ledger-display)}
+.store-terms p {max-width:62ch;line-height:1.65;color:var(--mut)}
+.store-terms p+p {margin-top:1rem}
+.store-terms strong {color:var(--txt)}
+@media(max-width:720px){.store-terms {grid-template-columns:minmax(0,1fr);gap:1rem}}
