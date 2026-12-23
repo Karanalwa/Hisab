@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import Link from "next/link";
 import { saveCustomer, deleteCustomer } from "@/actions/customers";
 import { money } from "@/lib/gst";
@@ -29,6 +29,7 @@ export default function CustomersClient({
   const [form, setForm] = useState<Record<string, string>>(empty);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
 
@@ -43,7 +44,8 @@ export default function CustomersClient({
   const filtered = customers.filter((c) => c.name.toLowerCase().includes(q.toLowerCase()) || (c.phone || "").includes(q));
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -54,7 +56,7 @@ export default function CustomersClient({
     } catch (e) {
       setErr((e as Error).message || "Could not save the customer.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
