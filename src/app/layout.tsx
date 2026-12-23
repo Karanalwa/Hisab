@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./ledger.css";
 import ServiceWorkerRegister from "./ServiceWorkerRegister";
 
 const title = "Hisab — POS & GST Invoicing for Shops";
@@ -33,7 +34,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#312e81",
+  themeColor: "#183d50",
   width: "device-width",
   initialScale: 1,
 };

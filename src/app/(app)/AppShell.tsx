@@ -138,11 +138,12 @@ export default function AppShell({
           </div>
         </div>
 
+        <Link className="counter-new-bill" href="/billing" onClick={() => setOpen(false)}><Icon name="billing" size={18} />New bill</Link>
         <nav aria-label="Shop workspace" style={{ flex: 1, padding: "8px 12px", overflow: "auto" }}>
           {NAV.map((n) => {
             const active = path === n.href || path.startsWith(n.href + "/");
             return (
-              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} className="workspace-link">
+              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} className="workspace-link" data-section-start={["/products", "/reports"].includes(n.href) || undefined}>
                 <span style={{ width: 22, display: "flex", justifyContent: "center" }}><Icon name={n.icon} size={19} /></span>
                 <span style={{ flex: 1 }}>{n.label}</span>
                 <kbd style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "rgba(148,163,184,.14)", borderRadius: 5, padding: "1px 5px" }}>{n.keys}</kbd>
@@ -162,7 +163,7 @@ export default function AppShell({
         </div>
       </aside>
 
-      <div className={"nav-backdrop" + (open ? " show" : "")} onClick={() => setOpen(false)} />
+      <button type="button" aria-label="Close navigation" className={"nav-backdrop" + (open ? " show" : "")} onClick={() => setOpen(false)} />
 
       <div className="main">
         <header className="topbar no-print">

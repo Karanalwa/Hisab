@@ -203,20 +203,14 @@ export default async function Dashboard() {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(210px,1fr))", gap: 16, marginBottom: 24 }}>
+      <dl className="ledger-metrics dashboard-metrics">
         {stats.map((s) => (
-          <div key={s.label} className="card card-hover" style={{ padding: 20, display: "flex", alignItems: "center", gap: 16 }}>
-            <div aria-hidden="true" style={{
-              width: 52, height: 52, borderRadius: 14, display: "flex", alignItems: "center", justifyContent: "center",
-              color: s.color, background: s.soft, flexShrink: 0
-            }}><Icon name={s.icon} size={24} /></div>
-            <div style={{ minWidth: 0, overflow: "hidden" }}>
-              <div style={{ fontSize: 11.5, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".6px", fontWeight: 700 }}>{s.label}</div>
-              <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, letterSpacing: -0.3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.value}</div>
-            </div>
+          <div key={s.label}>
+            <dt><Icon name={s.icon} size={16} />{s.label}</dt>
+            <dd>{s.value}</dd>
           </div>
         ))}
-      </div>
+      </dl>
 
       <DashboardCharts trend={trend} topProducts={topProducts} payModes={payModes} />
 

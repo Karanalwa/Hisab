@@ -35,7 +35,7 @@ export default function LegalPage({
           Sign in
         </Link>
       </header>
-      <main className="card" style={{ maxWidth: 820, margin: "12px auto 48px", padding: "32px 28px" }}>
+      <main className="card ledger-legal" style={{ maxWidth: 820, margin: "12px auto 48px", padding: "32px 28px" }}>
         <h1 style={{ fontSize: 26, fontWeight: 800, letterSpacing: -0.4, marginBottom: 6 }}>{title}</h1>
         <p style={{ fontSize: 13, color: "var(--mut)", marginBottom: 24 }}>Last updated: {updated}</p>
         <div style={{ fontSize: 14.5, lineHeight: 1.7, color: "var(--txt)" }}>{children}</div>

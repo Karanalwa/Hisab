@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import Icon, { type IconName } from "@/components/icons";
 import { getShop } from "@/lib/shop";
 import "./storefront.css";
+import ReceiptExplorer from "@/components/ReceiptExplorer";
 
 export const dynamic = "force-dynamic";
 
@@ -29,19 +30,11 @@ export default async function Home() {
       <main>
         <section className="store-hero store-width">
           <div>
-            <h1>From first bill<br />to closing time.</h1>
+            <h1>Your shop,<br />on the books.</h1>
             <p>GST billing, stock and customer dues in one workspace for Indian shops.</p>
             <Link className="btn btn-primary" href="/signup">Create your free shop</Link>
           </div>
-          <figure className="invoice-stage">
-            <div className="sample-slip">
-              <div className="slip-heading"><Icon name="invoices" size={28} /><span>Sample invoice</span></div>
-              <h2>Counter sale</h2>
-              <table><caption className="sr-only">Example stationery purchase</caption><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead>
-                <tbody><tr><td>Notebook</td><td>2</td><td>₹100.00</td></tr><tr><td>Pen set</td><td>1</td><td>₹50.00</td></tr></tbody></table>
-              <div className="slip-total"><span>Total incl. GST</span><strong>₹150.00</strong></div>
-            </div>
-          </figure>
+          <ReceiptExplorer />
         </section>
         <section className="store-features"><div className="store-width">
           <h2>Your shop, day to day</h2>

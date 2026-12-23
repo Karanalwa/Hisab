@@ -112,14 +112,11 @@ export default async function ReportsPage({
         <button className="btn btn-primary" type="submit">Apply</button>
       </form>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(170px,1fr))", gap: 14, marginBottom: 20 }}>
+      <dl className="ledger-metrics report-metrics">
         {cards.map((c) => (
-          <div key={c.l} className="card card-hover" style={{ padding: 18 }}>
-            <div style={{ fontSize: 11.5, color: "var(--mut)", textTransform: "uppercase", fontWeight: 700, letterSpacing: ".5px" }}>{c.l}</div>
-            <div style={{ fontSize: 20, fontWeight: 800, marginTop: 6, letterSpacing: -0.3, color: c.c }}>{c.v}</div>
-          </div>
+          <div key={c.l}><dt>{c.l}</dt><dd>{c.v}</dd></div>
         ))}
-      </div>
+      </dl>
 
       <p style={{ fontSize: 12.5, color: "var(--mut)", marginBottom: 20, lineHeight: 1.6 }}>
         How to read this: <b>net</b> figures subtract credit notes dated in the range (their

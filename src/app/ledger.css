@@ -1,0 +1,61 @@
+/* Hallmark | Counter Ledger | Hisab | shop workspace and document system */
+/* Critique: keep transaction values aligned and wide tables locally scrollable. */
+:root {
+  --bg:#f5f3ed; --panel:#fffefa; --txt:#182e38; --mut:#516467; --line:#d8d9cf;
+  --brand:#14536c; --brand-soft:#ddebef; --tbl-head:#eeeee6; --tbl-hover:#f4f4ed;
+  --ledger-rail:#183d50; --ledger-rail-text:#e6eef0; --ledger-action:#efe3bd;
+  --ledger-action-text:#293c42; --ledger-display:Georgia,"Times New Roman",serif;
+  --ledger-rule:#93a59d; --ledger-shadow:0 3px 12px rgb(35 52 43 / .06);
+}
+[data-theme="dark"] {
+  --bg:#14232b; --panel:#1e313a; --txt:#f3f2e9; --mut:#b1c2c2; --line:#40535a;
+  --brand:#9bd7eb; --brand-soft:#24485a; --tbl-head:#273d46; --tbl-hover:#2b434c;
+  --ledger-rule:#668582;
+}
+:where(a,button,input,select,textarea,[tabindex]):focus-visible {outline:3px solid var(--brand);outline-offset:3px}
+.counter-new-bill {display:flex;align-items:center;justify-content:center;gap:.65rem;margin:0 1rem .7rem;padding:.7rem;background:var(--ledger-action);color:var(--ledger-action-text);border-radius:.45rem;font-weight:700}
+.workspace-link[data-section-start] {border-top:1px solid rgb(255 255 255 / .14);margin-top:.5rem;padding-top:.85rem}
+.side {background:var(--ledger-rail)}
+.side .workspace-link {color:var(--ledger-rail-text)}
+.card,.auth-panel {border-radius:.65rem;box-shadow:var(--ledger-shadow)}
+.content-pad,.grid-2 > *, .row-2 > *, .row-3 > *, .tbl-wrap {min-width:0;max-width:100%}
+.content-pad {align-self:center;width:100%;max-width:1460px}
+.grid-2 {grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.grid-2.rev {grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
+.grid-2.bill {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.content-pad h2:first-of-type,.auth-heading h1,.ledger-legal h1 {font-family:var(--ledger-display);font-weight:500!important;letter-spacing:-.035em!important}
+.content-pad h2:first-of-type {font-size:clamp(1.65rem,3vw,2.35rem)!important;line-height:1.18}
+table.tbl th {text-transform:none;letter-spacing:normal;font-size:.8rem;border-bottom:1px solid var(--ledger-rule)}
+table.tbl td {padding-block:.8rem}
+.btn,.inp {border-radius:.45rem}
+.btn-primary {background:var(--ledger-rail);color:var(--ledger-rail-text)}
+.auth-stage {background-size:auto 32px}
+.auth-panel {border-top-color:var(--ledger-rail)}
+.ledger-legal {border-top:4px solid var(--ledger-rule)}
+@media screen {
+ .inv-page {border-top:4px solid var(--ledger-rail);box-shadow:var(--ledger-shadow)}
+}
+@media(max-width:820px) {
+ .grid-2,.grid-2.rev,.grid-2.bill {grid-template-columns:minmax(0,1fr)}
+ .content-pad {padding-inline:clamp(.75rem,3vw,1rem)}
+}
+@media(prefers-reduced-motion:reduce) {
+ *,*::before,*::after {scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+.ledger-metrics {
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));
+ gap:1px;margin:0 0 1.5rem;border:1px solid var(--line);border-top:3px solid var(--ledger-rail);
+ background:var(--line);border-radius:.45rem;overflow:hidden
+}
+.ledger-metrics > div {background:var(--panel);padding:1.15rem;min-width:0}
+.ledger-metrics dt {display:flex;align-items:center;gap:.45rem;font-size:.82rem;color:var(--mut);line-height:1.4}
+.ledger-metrics dt svg {flex:none}
+.ledger-metrics dd {font:500 clamp(1.25rem,2vw,1.85rem)/1.25 var(--ledger-display);font-variant-numeric:tabular-nums;margin:.65rem 0 0;overflow-wrap:anywhere}
+.report-metrics {grid-template-columns:repeat(auto-fill,minmax(min(100%,12rem),1fr))}
+.form-section > h3 {text-transform:none;letter-spacing:normal;font-size:1rem;color:var(--txt)}
+@media (max-width:600px) {
+ .ledger-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dashboard-metrics > div:first-child {grid-column:1/-1}
+ .ledger-metrics > div {padding:.85rem}
+ .sticky-save {bottom:calc(64px + env(safe-area-inset-bottom,0px))}
+}
