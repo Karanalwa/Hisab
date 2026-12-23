@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { saveExpense, deleteExpense } from "@/actions/expenses";
 import { money, fmtDate, todayISO } from "@/lib/gst";
 import { useHotkey, kbdHint } from "@/lib/hotkey";
@@ -14,6 +14,7 @@ export default function ExpensesClient({ expenses }: { expenses: ExpenseRow[] })
   const [form, setForm] = useState({ id: "", date: todayISO(), category: "Other", amount: "", description: "" });
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
 
@@ -38,7 +39,8 @@ export default function ExpensesClient({ expenses }: { expenses: ExpenseRow[] })
   expenses.forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + (e.amount || 0); });
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -49,7 +51,7 @@ export default function ExpensesClient({ expenses }: { expenses: ExpenseRow[] })
     } catch (e) {
       setErr((e as Error).message || "Could not save the expense.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
