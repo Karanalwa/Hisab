@@ -2,6 +2,7 @@
 import { useState, useRef } from "react";
 import Link from "next/link";
 import { saveCustomer, deleteCustomer } from "@/actions/customers";
+import { isValidGSTIN, isValidPhone } from "@/lib/validate";
 import { money } from "@/lib/gst";
 import { INDIAN_STATES } from "@/lib/states";
 import { useHotkey, kbdHint } from "@/lib/hotkey";
@@ -83,9 +84,9 @@ export default function CustomersClient({
               {filtered.map((c) => (
                 <tr key={c.id}>
                   <td style={{ fontWeight: 700, color: "var(--txt)" }}>{c.name}</td>
-                  <td style={{ color: "var(--mut)" }}>{c.phone}</td>
+                  <td style={{ color: "var(--mut)" }}>{c.phone}{c.phone && !isValidPhone(c.phone) && <small> (check number)</small>}</td>
                   <td style={{ color: "var(--mut)" }}>{c.state}</td>
-                  <td style={{ color: "var(--mut)", fontSize: 12 }}>{c.gstin}</td>
+                  <td style={{ color: "var(--mut)", fontSize: 12 }}>{c.gstin}{c.gstin && !isValidGSTIN(c.gstin) && <small> (check GSTIN)</small>}</td>
                   <td className="r" style={{ color: (outstanding[c.id] || 0) > 0 ? "var(--red)" : "var(--green)", fontWeight: 700 }}>{money(outstanding[c.id] || 0)}</td>
                   <td className="r" style={{ whiteSpace: "nowrap" }}>
                     <Link href={`/billing?customer=${c.id}`} className="btn btn-sm btn-green" style={{ textDecoration: "none" }}>Invoice</Link>{" "}

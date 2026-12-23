@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { computeBill, isInterState, money } from "@/lib/gst";
+import { paymentForBill } from "@/lib/accounting";
 import { GST_SLABS } from "@/lib/validate";
 import { createInvoice, updateInvoice } from "@/actions/invoices";
 import type { Product, Customer, InvoiceItem } from "@/lib/types";
@@ -96,14 +97,18 @@ export default function BillingClient({ products, customers, shopState, edit, pr
     (l) => !(l.qty > 0) || l.price < 0 || (l.disc || 0) < 0 || (l.disc || 0) > 100
   );
 
-  const paidAmount =
-    payMode === "Credit"
-      ? 0
-      : paidInput === ""
-        ? bill.total
-        : clamp(parseFloat(paidInput) || 0, 0, bill.total);
+  const paidAmount = paymentForBill(bill.total, payMode, paidInput, edit ? edit.paid ?? 0 : undefined);
   const dueAfter = Math.max(0, Math.round((bill.total - paidAmount) * 100) / 100);
 
+  const duplicateNames = useMemo(() => {
+    const names = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const product of products) {
+      if (names.has(product.name)) duplicates.add(product.name);
+      names.add(product.name);
+    }
+    return duplicates;
+  }, [products]);
   const filtered = products.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()) || (p.hsn || "").includes(q));
   const filteredCustomers = customers.filter((c) =>
     c.name.toLowerCase().includes(custQ.toLowerCase()) || (c.phone || "").includes(custQ)
@@ -238,6 +243,11 @@ export default function BillingClient({ products, customers, shopState, edit, pr
       busyRef.current = false;
       return;
     }
+    if (edit && bill.total < paidAmount) {
+      busyRef.current = false;
+      setErr("The invoice total cannot be less than its recorded payments.");
+      return;
+    }
     setBusy(true);
     try {
       const items: InvoiceItem[] = cart.map(({ lineId: _lineId, ...it }) => ({
@@ -252,14 +262,15 @@ export default function BillingClient({ products, customers, shopState, edit, pr
         items,
         payMode,
         noTax,
-        paidAmount,
+        paidAmount: edit ? undefined : paidAmount,
         billDiscPct: billDisc,
       };
       const inv = edit
         ? await updateInvoice({ id: edit.id, ...args })
         : await createInvoice(args);
+      if ("error" in inv) { setErr(inv.error); busyRef.current = false; setBusy(false); return; }
       try { sessionStorage.removeItem(CART_KEY); } catch { /* ignore */ }
-      router.push(`/invoices/${(inv as { id: string }).id}/print`);
+      router.push(`/invoices/${inv.id}/print`);
     } catch (e) {
       setErr((e as Error).message || "Could not save the invoice.");
       busyRef.current = false; setBusy(false);
@@ -320,7 +331,7 @@ export default function BillingClient({ products, customers, shopState, edit, pr
                   <span style={{ minWidth: 0 }}>
                     <span style={{ fontWeight: 700, fontSize: 13.5, display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: out ? "var(--mut)" : "var(--txt)" }}>{p.name}</span>
                     <span style={{ fontSize: 11.5, color: avail <= p.low ? "var(--red)" : "var(--mut)", fontWeight: 500 }}>
-                      HSN {p.hsn || "—"} · Stock {avail}{out ? " · Out of stock" : ""}
+                      {duplicateNames.has(p.name) && `ID ${p.id.slice(-8)} · `}HSN {p.hsn || "—"} · Stock {avail}{out ? " · Out of stock" : ""}
                     </span>
                   </span>
                   <span style={{ color: "var(--brand)", fontWeight: 800, fontSize: 14, whiteSpace: "nowrap" }}>{money(p.price)}</span>
@@ -519,14 +530,14 @@ export default function BillingClient({ products, customers, shopState, edit, pr
               <label className="fld" htmlFor="amount-received">Amount received (₹)</label>
               <input
                 id="amount-received" className="inp" type="number" min={0} max={bill.total} step="any"
-                value={payMode === "Credit" ? "0" : paidInput}
+                value={edit ? paidAmount : payMode === "Credit" ? "0" : paidInput}
                 placeholder={money(bill.total)}
-                disabled={payMode === "Credit"}
+                disabled={!!edit || payMode === "Credit"}
                 onChange={(e) => setPaidInput(e.target.value)}
                 onBlur={() => { if (paidInput !== "") setPaidInput(String(paidAmount)); }}
               />
               <p style={{ fontSize: 12, color: "var(--mut)", marginTop: 6 }}>
-                {payMode === "Credit"
+                {edit ? "Recorded payments are preserved. Use Dues & Payments to collect more." : payMode === "Credit"
                   ? "Full amount goes to dues."
                   : dueAfter > 0
                     ? `${money(dueAfter)} will remain as due.`

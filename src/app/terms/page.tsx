@@ -1,3 +1,4 @@
+import SupportContact from "@/components/SupportContact";
 import type { Metadata } from "next";
 import LegalPage, { LegalSection } from "@/components/LegalPage";
 
@@ -75,13 +76,7 @@ export default function TermsPage() {
       </LegalSection>
 
       <LegalSection heading="8. Contact">
-        <p>
-          Questions about these terms: {/* TODO: replace placeholder support address */}
-          <a href="mailto:support@hisab.example" style={{ color: "var(--brand)", fontWeight: 600 }}>
-            support@hisab.example
-          </a>{" "}
-          (placeholder — to be replaced before launch).
-        </p>
+        <p><SupportContact /></p>
       </LegalSection>
     </LegalPage>
   );

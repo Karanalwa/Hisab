@@ -1,3 +1,4 @@
+import { validPurchaseAmount } from "@/lib/accounting";
 import { createClient } from "@/lib/supabase/server";
 import { money, fmtDate, todayISO } from "@/lib/gst";
 import { fetchAll, fetchCreditNotes, isMissingTableError } from "@/lib/fetchAll";
@@ -80,6 +81,7 @@ export default async function RegisterPage({
   const expensesMissing = isMissingTableError(expensesRes.error);
   const purchasesMissing = isMissingTableError(purchasesRes.error);
 
+  const validPurchases = purchasesRes.rows.filter(p => validPurchaseAmount(p.qty, p.cost));
   const summary: RegisterSummary = {
     date,
     cashSales,
@@ -92,8 +94,8 @@ export default async function RegisterPage({
     returns,
     expensesTable: expensesRes.rows.reduce((s, e) => s + (e.amount || 0), 0),
     expensesTableCount: expensesRes.rows.length,
-    purchases: purchasesRes.rows.reduce((s, p) => s + (p.qty || 0) * (p.cost || 0), 0),
-    purchasesCount: purchasesRes.rows.length,
+    purchases: validPurchases.reduce((s, p) => s + (p.qty || 0) * (p.cost || 0), 0),
+    purchasesCount: validPurchases.length,
   };
 
   return (
@@ -106,6 +108,7 @@ export default async function RegisterPage({
       <DbError error={allInvoicesRes.error} what="Invoices" />
       <DbError error={creditRes.error} what="Credit notes" />
       {!expensesMissing && <DbError error={expensesRes.error} what="Expenses" />}
+      {validPurchases.length < purchasesRes.rows.length && <p role="alert">Purchase records with invalid quantities or costs were excluded from expected cash. Review Purchase History before closing the drawer.</p>}
       {!purchasesMissing && <DbError error={purchasesRes.error} what="Purchases" />}
 
       {missingTable && (

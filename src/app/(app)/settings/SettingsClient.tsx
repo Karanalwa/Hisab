@@ -1,5 +1,6 @@
 "use client";
 import { useState, useRef } from "react";
+import { isValidGSTIN } from "@/lib/validate";
 import { saveSettings } from "@/actions/settings";
 import { seedDemoData } from "@/actions/seed";
 import { INDIAN_STATES } from "@/lib/states";
@@ -92,12 +93,12 @@ export default function SettingsClient({ shop }: { shop: Shop }) {
             <label className="fld" htmlFor="set-gstin">GSTIN <span className="optional">(optional if not registered)</span></label>
             <input
               className="inp" id="set-gstin" name="gstin" defaultValue={shop.gstin}
-              pattern="[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]"
+
               title="15-character GSTIN, e.g. 24ABCDE1234F1Z5"
               style={{ textTransform: "uppercase" }} placeholder="24ABCDE1234F1Z5"
             />
             <p style={{ fontSize: 12, color: "var(--mut)", marginTop: 6 }}>
-              First two digits are your state code and must match the state below.
+              {shop.gstin && !isValidGSTIN(shop.gstin) && "Your saved GSTIN needs correction before issuing tax invoices. "}First two digits are your state code and must match the state below.
             </p>
           </div>
           <div style={{ marginBottom: 16 }}>

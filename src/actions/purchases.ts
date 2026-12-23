@@ -7,7 +7,6 @@ import { todayISO } from "@/lib/gst";
 import {
   purchaseInput,
   friendlyDbError,
-  isMissingFunctionError,
   type ActionResult,
 } from "@/lib/validate";
 
@@ -31,7 +30,7 @@ export async function saveStockIn(formData: FormData): Promise<ActionResult> {
 
   const { data: product } = await supabase
     .from("products")
-    .select("id,name,stock")
+    .select("id")
     .eq("id", productId)
     .eq("shop_id", shop.id)
     .single();
@@ -47,44 +46,7 @@ export async function saveStockIn(formData: FormData): Promise<ActionResult> {
     p_note: note,
   });
 
-  if (rpcError && !isMissingFunctionError(rpcError)) {
-    return { error: friendlyDbError(rpcError, "Could not record the stock-in.") };
-  }
-
-  if (rpcError) {
-    // Pre-migration fallback: manual insert + stock update. Not atomic
-    // (read-modify-write), but every step's error is surfaced.
-    const { error: insError } = await supabase.from("purchases").insert({
-      shop_id: shop.id,
-      date,
-      product_id: product.id,
-      product_name: product.name,
-      qty,
-      cost,
-      supplier,
-      note,
-    });
-    if (insError)
-      return { error: friendlyDbError(insError, "Could not record the stock-in.") };
-
-    // Increase stock; refresh latest cost only when a cost was given
-    // (a blank/0 cost must not wipe the known cost price).
-    const patch: { stock: number; cost?: number } = {
-      stock: (product.stock || 0) + qty,
-    };
-    if (cost > 0) patch.cost = cost;
-    const { error: stockError } = await supabase
-      .from("products")
-      .update(patch)
-      .eq("id", product.id)
-      .eq("shop_id", shop.id);
-    if (stockError)
-      return {
-        error:
-          "Purchase was recorded but stock could not be updated. " +
-          friendlyDbError(stockError, "Please adjust stock manually."),
-      };
-  }
+  if (rpcError) return { error: friendlyDbError(rpcError, "Could not record the stock-in.") };
 
   revalidatePath("/purchases");
   revalidatePath("/products");

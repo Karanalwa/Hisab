@@ -1,3 +1,4 @@
+import SupportContact from "@/components/SupportContact";
 import type { Metadata } from "next";
 import LegalPage, { LegalSection } from "@/components/LegalPage";
 
@@ -69,18 +70,12 @@ export default function PrivacyPage() {
       <LegalSection heading="7. Your rights">
         <p>
           You may ask for a copy of your data, ask us to correct it, or ask us to delete it.
-          Contact us using the address below and we will respond within a reasonable time.
+          Use the contact details below and we will respond within a reasonable time.
         </p>
       </LegalSection>
 
       <LegalSection heading="8. Contact">
-        <p>
-          Privacy questions: {/* TODO: replace placeholder support address */}
-          <a href="mailto:support@hisab.example" style={{ color: "var(--brand)", fontWeight: 600 }}>
-            support@hisab.example
-          </a>{" "}
-          (placeholder — to be replaced before launch).
-        </p>
+        <p><SupportContact /></p>
       </LegalSection>
     </LegalPage>
   );

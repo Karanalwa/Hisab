@@ -1,3 +1,4 @@
+import { validPurchaseAmount } from "@/lib/accounting";
 import { createClient } from "@/lib/supabase/server";
 import StockInForm from "./StockInForm";
 import { money, fmtDate } from "@/lib/gst";
@@ -63,7 +64,7 @@ export default async function PurchasesPage({
                   <td style={{ fontWeight: 700, color: "var(--txt)" }}>{p.product_name}</td>
                   <td className="r" style={{ fontWeight: 600 }}>{p.qty}</td>
                   <td className="r" style={{ fontWeight: 600 }}>{money(p.cost)}</td>
-                  <td className="r" style={{ fontWeight: 700 }}>{money((p.qty || 0) * (p.cost || 0))}</td>
+                  <td className="r" style={{ fontWeight: 700 }}>{validPurchaseAmount(p.qty, p.cost) ? money(p.qty * p.cost) : "Review amount"}</td>
                   <td style={{ color: "var(--mut)" }}>{p.supplier}</td>
                   <td style={{ color: "var(--mut)" }}>{p.note}</td>
                 </tr>

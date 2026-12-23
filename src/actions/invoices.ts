@@ -50,21 +50,23 @@ type CustomerRow = {
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
+class BillingError extends Error {}
+
 function validatePayloadBasics(payload: NewSalePayload) {
   if (!PAY_MODES.includes(payload.payMode))
-    throw new Error("Select a valid payment mode.");
+    throw new BillingError("Select a valid payment mode.");
   const cartError = cartLines(payload.items, payload.noTax);
-  if (cartError) throw new Error(cartError);
+  if (cartError) throw new BillingError(cartError);
   const disc = payload.billDiscPct ?? 0;
   if (!Number.isFinite(disc) || disc < 0 || disc > 100)
-    throw new Error("Bill discount must be between 0 and 100%.");
+    throw new BillingError("Bill discount must be between 0 and 100%.");
   if (
     payload.paidAmount !== undefined &&
     (!Number.isFinite(payload.paidAmount) || payload.paidAmount < 0)
   )
-    throw new Error("Paid amount cannot be negative.");
+    throw new BillingError("Paid amount cannot be negative.");
   if (payload.walkInPhone?.trim() && !isValidPhone(payload.walkInPhone))
-    throw new Error("Enter a valid 10-digit mobile number for the customer.");
+    throw new BillingError("Enter a valid 10-digit mobile number for the customer.");
 }
 
 /**
@@ -88,7 +90,7 @@ async function resolveCustomer(
       .eq("shop_id", shop.id)
       .single();
     if (error || !data)
-      throw new Error("Selected customer was not found. Please pick the customer again.");
+      throw new BillingError("Selected customer was not found. Please pick the customer again.");
     return data;
   }
 
@@ -121,7 +123,7 @@ async function resolveCustomer(
     .select("id,name,gstin,state,phone,address")
     .single();
   if (error || !data)
-    throw new Error(friendlyDbError(error, "Could not save the customer."));
+    throw new BillingError(friendlyDbError(error, "Could not save the customer."));
   return data;
 }
 
@@ -160,16 +162,16 @@ async function checkStock(
     .select("id,name,stock")
     .eq("shop_id", shop.id)
     .in("id", [...wanted.keys()]);
-  if (error) throw new Error(friendlyDbError(error, "Could not check stock."));
+  if (error) throw new BillingError(friendlyDbError(error, "Could not check stock."));
 
   const byId = new Map((products || []).map((p) => [p.id, p]));
   for (const [productId, qty] of wanted) {
     const p = byId.get(productId);
     if (!p)
-      throw new Error("One of the items is no longer in your product list. Please remove it and add it again.");
+      throw new BillingError("One of the items is no longer in your product list. Please remove it and add it again.");
     const available = (p.stock || 0) + (alreadyBilled.get(productId) || 0);
     if (qty > available)
-      throw new Error(
+      throw new BillingError(
         `Not enough stock for "${p.name}": ${available} available, ${qty} in cart.`
       );
   }
@@ -180,7 +182,7 @@ function initialPayment(payload: NewSalePayload, total: number) {
   let paid: number;
   if (payload.paidAmount !== undefined) {
     if (payload.paidAmount > total + 0.01)
-      throw new Error(
+      throw new BillingError(
         `Paid amount (₹${payload.paidAmount.toFixed(2)}) is more than the bill total (₹${total.toFixed(2)}).`
       );
     paid = round2(Math.min(payload.paidAmount, total));
@@ -193,15 +195,15 @@ function initialPayment(payload: NewSalePayload, total: number) {
   return { paid, payments };
 }
 
-export async function createInvoice(payload: NewSalePayload) {
+async function createSale(payload: NewSalePayload) {
   const shop = await getShop();
-  if (!shop) throw new Error("Not authorized");
+  if (!shop) throw new BillingError("Not authorized");
   const supabase = await createClient();
 
   validatePayloadBasics(payload);
   const customer = await resolveCustomer(supabase, shop, payload);
   if (payload.payMode === "Credit" && !customer) {
-    throw new Error("Enter a customer name for a credit sale");
+    throw new BillingError("Enter a customer name for a credit sale");
   }
   await checkStock(supabase, shop, payload.items);
 
@@ -231,7 +233,7 @@ export async function createInvoice(payload: NewSalePayload) {
     p_paid: paid,
     p_payments: payments,
   });
-  if (error) throw new Error(friendlyDbError(error, "Could not create the invoice."));
+  if (error) throw new BillingError(friendlyDbError(error, "Could not create the invoice."));
 
   revalidatePath("/invoices");
   revalidatePath("/products");
@@ -240,9 +242,9 @@ export async function createInvoice(payload: NewSalePayload) {
   return data; // the created invoice row
 }
 
-export async function updateInvoice(payload: NewSalePayload & { id: string }) {
+async function updateSale(payload: NewSalePayload & { id: string }) {
   const shop = await getShop();
-  if (!shop) throw new Error("Not authorized");
+  if (!shop) throw new BillingError("Not authorized");
   const supabase = await createClient();
 
   validatePayloadBasics(payload);
@@ -253,11 +255,11 @@ export async function updateInvoice(payload: NewSalePayload & { id: string }) {
     .eq("id", payload.id)
     .eq("shop_id", shop.id)
     .single();
-  if (exError || !existing) throw new Error("Invoice not found");
+  if (exError || !existing) throw new BillingError("Invoice not found");
 
   const customer = await resolveCustomer(supabase, shop, payload);
   if (payload.payMode === "Credit" && !customer) {
-    throw new Error("Enter a customer name for a credit sale");
+    throw new BillingError("Enter a customer name for a credit sale");
   }
 
   // Units already billed on this invoice are available again for the edit.
@@ -272,58 +274,15 @@ export async function updateInvoice(payload: NewSalePayload & { id: string }) {
   const inter = isInterState(custState, shop.state);
   const bill = computeBill(payload.items, inter, payload.noTax, payload.billDiscPct ?? 0);
 
-  // Payment handling on edit — history is PRESERVED, never rewritten:
-  //  - Existing payment entries always stay as recorded.
-  //  - New total below what's already paid -> refuse (would create a
-  //    negative due / phantom refund). Record a return first.
-  //  - Non-credit mode with a shortfall -> append one adjustment entry for
-  //    the difference, dated today, in the chosen mode (covers
-  //    Credit -> Cash settlement and total-increasing edits).
-  //  - paidAmount, when given, is the target total paid: it must be at
-  //    least what's already recorded; the difference is appended.
-  //  - Switching to Credit keeps whatever was already paid; the rest is due.
-  const existingPayments: Payment[] = Array.isArray(existing.payments)
-    ? existing.payments
-    : [];
-  const alreadyPaid = round2(
-    existingPayments.length
-      ? existingPayments.reduce((s, p) => s + (p.amount || 0), 0)
-      : existing.paid || 0
-  );
+  // An edit never collects money. Pass the stored values verbatim for older RPC installations.
+  const payments: Payment[] = existing.payments || [];
+  const paid = existing.paid ?? 0;
+  if (paid > bill.total) return { error: "The invoice total cannot be less than its recorded payments." };
 
-  if (bill.total < alreadyPaid - 0.01) {
-    throw new Error(
-      `New total (₹${bill.total.toFixed(2)}) is less than the amount already paid (₹${alreadyPaid.toFixed(2)}). Record a return/refund first, then edit.`
-    );
-  }
-
-  let targetPaid: number;
-  if (payload.paidAmount !== undefined) {
-    if (payload.paidAmount > bill.total + 0.01)
-      throw new Error(
-        `Paid amount (₹${payload.paidAmount.toFixed(2)}) is more than the bill total (₹${bill.total.toFixed(2)}).`
-      );
-    if (payload.paidAmount < alreadyPaid - 0.01)
-      throw new Error(
-        `₹${alreadyPaid.toFixed(2)} is already recorded as paid on this invoice; paid amount cannot be less than that.`
-      );
-    targetPaid = round2(Math.min(payload.paidAmount, bill.total));
-  } else if (payload.payMode === "Credit") {
-    targetPaid = alreadyPaid;
-  } else {
-    targetPaid = bill.total;
-  }
-
-  const payments = [...existingPayments];
-  const diff = round2(targetPaid - alreadyPaid);
-  if (diff > 0.005) {
-    payments.push({
-      date: todayISO(),
-      amount: diff,
-      mode: payload.payMode === "Credit" ? "Cash" : payload.payMode,
-    });
-  }
-  const paid = targetPaid;
+  const notes = await supabase.from("credit_notes").select("id")
+    .eq("shop_id", shop.id).eq("invoice_id", payload.id).limit(1);
+  if (notes.error) return { error: "Could not verify invoice returns. Refresh and try again." };
+  if (notes.data?.length) return { error: "Invoices with recorded returns cannot be edited." };
 
   const { data, error } = await supabase.rpc("update_invoice", {
     p_id: payload.id,
@@ -346,7 +305,7 @@ export async function updateInvoice(payload: NewSalePayload & { id: string }) {
     p_paid: paid,
     p_payments: payments,
   });
-  if (error) throw new Error(friendlyDbError(error, "Could not update the invoice."));
+  if (error) return { error: friendlyDbError(error, "Could not update the invoice.") };
 
   revalidatePath("/invoices");
   revalidatePath("/products");
@@ -354,6 +313,23 @@ export async function updateInvoice(payload: NewSalePayload & { id: string }) {
   revalidatePath("/dues");
   revalidatePath(`/invoices/${payload.id}/print`);
   return data;
+}
+
+async function runSaleAction(action: () => Promise<{ id: string } | { error: string }>) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof BillingError) return { error: error.message };
+    throw error;
+  }
+}
+
+export async function createInvoice(payload: NewSalePayload) {
+  return runSaleAction(() => createSale(payload));
+}
+
+export async function updateInvoice(payload: NewSalePayload & { id: string }) {
+  return runSaleAction(() => updateSale(payload));
 }
 
 /**

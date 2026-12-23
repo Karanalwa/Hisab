@@ -52,13 +52,16 @@ export async function saveSettings(formData: FormData): Promise<ActionResult> {
     name: update.name as string,
     address: update.address as string,
     pin: update.pin as string,
-    gstin: update.gstin as string,
+    // Allow unrelated updates when a legacy GSTIN and its state are untouched.
+    gstin: update.gstin === normalizeGstin(shop.gstin || "") && update.state === shop.state ? "" : update.gstin as string,
     state: update.state as string,
     phone: phoneRaw,
     invoice_prefix: update.invoice_prefix as string,
     upi_id: update.upi_id as string,
   });
   if (invalid) return { error: invalid };
+
+  if (update.gstin === normalizeGstin(shop.gstin || "") && update.state === shop.state) delete update.gstin;
 
   // Optional file uploads -> Supabase Storage (public bucket "shop-assets").
   // Folder is the shop id; storage policies enforce that too.

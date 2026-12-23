@@ -40,7 +40,7 @@ export default function StockInForm({ products }: { products: Omit<Product, "sho
             <label className="fld" htmlFor="stockin-product">Product</label>
             <select className="inp" id="stockin-product" name="product_id" required defaultValue="">
               <option value="" disabled>Select product…</option>
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name} (stock {p.stock})</option>)}
+              {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.id.slice(-8)} (stock {p.stock})</option>)}
             </select>
           </div>
           <div>

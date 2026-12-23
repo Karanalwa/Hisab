@@ -662,6 +662,14 @@ begin
    where id = p_id and shop_id = v_shop for update;
   if not found then raise exception 'Invoice not found'; end if;
 
+  -- Use the locked row: a collection can commit while an edit is in flight.
+  if exists (select 1 from public.credit_notes where invoice_id = p_id and shop_id = v_shop) then
+    raise exception 'Invoices with recorded returns cannot be edited';
+  end if;
+  p_paid := coalesce(v_inv.paid, 0);
+  p_payments := coalesce(v_inv.payments, '[]'::jsonb);
+  if p_paid > p_total then raise exception 'Invoice total is below recorded payments'; end if;
+
   -- Put the old quantities back (skip service lines, deleted products and
   -- any legacy line whose qty is not a number).
   for old_it in select * from jsonb_array_elements(coalesce(v_inv.items, '[]'::jsonb)) loop
