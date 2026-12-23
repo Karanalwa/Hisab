@@ -3,33 +3,45 @@
 import { createClient } from "@/lib/supabase/server";
 import { getShop } from "@/lib/shop";
 import { revalidatePath } from "next/cache";
+import { todayISO } from "@/lib/gst";
+import {
+  friendlyDbError,
+  isValidISODate,
+  type ActionResult,
+} from "@/lib/validate";
 
-export async function saveCashRegister(formData: FormData) {
+function amount(v: FormDataEntryValue | null): number {
+  const s = String(v ?? "").trim();
+  return s === "" ? 0 : parseFloat(s);
+}
+
+export async function saveCashRegister(formData: FormData): Promise<ActionResult> {
   const shop = await getShop();
-  if (!shop) throw new Error("Not authorized");
+  if (!shop) return { error: "Not authorized. Please sign in again." };
   const supabase = await createClient();
 
-  const date = String(formData.get("date") || new Date().toISOString().slice(0, 10));
-  const opening = parseFloat(String(formData.get("opening") || "0")) || 0;
-  const expenses = parseFloat(String(formData.get("expenses") || "0")) || 0;
-  const closing = parseFloat(String(formData.get("closing") || "0")) || 0;
-  const notes = String(formData.get("notes") || "");
+  const date = String(formData.get("date") || todayISO()).trim();
+  const opening = amount(formData.get("opening"));
+  const expenses = amount(formData.get("expenses"));
+  const closing = amount(formData.get("closing"));
+  const notes = String(formData.get("notes") || "").trim();
 
-  const { error } = await supabase
-    .from("cash_register")
-    .upsert(
-      {
-        shop_id: shop.id,
-        date,
-        opening,
-        expenses,
-        closing,
-        notes,
-      },
-      { onConflict: "shop_id,date" }
-    );
+  if (!isValidISODate(date)) return { error: "Enter a valid date." };
+  for (const [label, v] of [
+    ["Opening balance", opening],
+    ["Expenses", expenses],
+    ["Closing balance", closing],
+  ] as const) {
+    if (!Number.isFinite(v) || v < 0)
+      return { error: `${label} cannot be negative.` };
+  }
 
-  if (error) throw new Error(error.message);
+  const { error } = await supabase.from("cash_register").upsert(
+    { shop_id: shop.id, date, opening, expenses, closing, notes },
+    { onConflict: "shop_id,date" }
+  );
+  if (error) return { error: friendlyDbError(error, "Could not save the cash register.") };
 
   revalidatePath("/register");
+  return { ok: true };
 }
