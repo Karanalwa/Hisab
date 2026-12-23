@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { ReportInvoice } from "./reportData";
 import type { CreditNoteRow } from "@/lib/fetchAll";
 
@@ -40,10 +40,12 @@ export default function ReportsExport({
   to: string;
 }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
 
   async function exportExcel() {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -117,7 +119,7 @@ export default function ReportsExport({
     } catch {
       setErr("Excel export failed. Please try again.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
