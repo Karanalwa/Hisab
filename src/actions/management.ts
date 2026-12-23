@@ -9,6 +9,9 @@ export async function manage(_: string, form: FormData) {
     email = field("email");
   let result;
   switch (field("op")) {
+    case "configure-role":
+      result = await db.rpc("configure_shop_role", {target_shop:target,role_id:field("role_id")||null,title:field("title"),abilities:form.getAll("abilities").map(String),expected:Number(field("revision"))});
+      break;
     case "plan":
       result = await db.rpc("set_shop_plan", {
         target,

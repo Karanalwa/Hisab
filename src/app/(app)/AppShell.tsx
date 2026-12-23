@@ -63,9 +63,11 @@ function isTyping() {
 export default function AppShell({
   shop,
   shopRole,
+  abilities,
   children,
 }: {
   shopRole?: string;
+  abilities?: string[];
   shop: { name: string; state: string; gstin: string };
   children: React.ReactNode;
 }) {
@@ -78,14 +80,16 @@ export default function AppShell({
   useEffect(() => { setOpen(false); }, [path]);
 
   const viewer = shopRole === "viewer";
-  const nav = useMemo(() => NAV.filter(n => viewer ? ["/dashboard","/reports"].includes(n.href) : shopRole !== "manager" || n.href !== "/settings"), [viewer, shopRole]);
+  const custom = !!shopRole?.startsWith("custom:");
+  const canBill = !viewer && (!custom || !!abilities?.includes("trade"));
+  const nav = useMemo(() => NAV.filter(n => custom ? (["/dashboard","/reports"].includes(n.href) || (n.href !== "/settings" && abilities?.includes(n.href === "/register" ? "register" : n.href === "/expenses" ? "expenses" : "trade"))) : viewer ? ["/dashboard","/reports"].includes(n.href) : shopRole !== "manager" || n.href !== "/settings"), [viewer, shopRole, custom, abilities]);
   const commands: Command[] = useMemo(() => [
     ...nav.map((n) => ({ id: n.href, label: n.label, hint: "Go to", keys: n.keys, perform: () => router.push(n.href) })),
-    ...(!viewer ? [{ id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") }] : []),
+    ...(canBill ? [{ id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") }] : []),
     { id: "menu", label: "Toggle Menu", hint: "Action", keys: "m", perform: () => setOpen((o) => !o) },
     { id: "help", label: "Keyboard Shortcuts", hint: "Action", keys: "?", perform: () => setHelpOpen(true) },
     { id: "signout", label: "Sign Out", hint: "Action", perform: () => { void clearCachesThenSignOut(); } },
-  ], [router, nav, viewer]);
+  ], [router, nav, canBill]);
 
   const onKey = useCallback((e: KeyboardEvent) => {
     // command palette toggle works everywhere
@@ -108,7 +112,7 @@ export default function AppShell({
       return;
     }
     if (e.key.toLowerCase() === "m") { setOpen((o) => !o); return; }
-    if (!viewer && e.key.toLowerCase() === "n") { router.push("/billing"); return; }
+    if (canBill && e.key.toLowerCase() === "n") { router.push("/billing"); return; }
 
     // g then a letter
     if (e.key.toLowerCase() === "g") {
@@ -121,7 +125,7 @@ export default function AppShell({
       const timer = setTimeout(() => window.removeEventListener("keydown", handler, true), 1000);
       window.addEventListener("keydown", handler, true);
     }
-  }, [cmdOpen, helpOpen, router, nav, viewer]);
+  }, [cmdOpen, helpOpen, router, nav, canBill]);
 
   useEffect(() => {
     window.addEventListener("keydown", onKey);
@@ -142,7 +146,7 @@ export default function AppShell({
           </div>
         </div>
 
-        {!viewer && <Link className="counter-new-bill" href="/billing" onClick={() => setOpen(false)}><Icon name="billing" size={18} />New bill</Link>}
+        {canBill && <Link className="counter-new-bill" href="/billing" onClick={() => setOpen(false)}><Icon name="billing" size={18} />New bill</Link>}
         <nav aria-label="Shop workspace" style={{ flex: 1, padding: "8px 12px", overflow: "auto" }}>
           {nav.map((n) => {
             const active = path === n.href || path.startsWith(n.href + "/");
@@ -200,11 +204,11 @@ export default function AppShell({
             </form>
           </div>
         </header>
-        <main className="content-pad">{viewer && !nav.some(n => path === n.href || path.startsWith(n.href + "/")) ? <p>Your viewer account can open the <Link href="/dashboard">dashboard</Link> and <Link href="/reports">reports</Link>.</p> : children}</main>
+        <main className="content-pad">{(viewer || custom) && !nav.some(n => path === n.href || path.startsWith(n.href + "/")) ? <p>Your role can open the <Link href="/dashboard">dashboard</Link> and <Link href="/reports">reports</Link>.</p> : children}</main>
       </div>
 
       <nav className="bottom-nav no-print" aria-label="Main">
-        {(viewer ? nav : BOTTOM_NAV).map((n) => {
+        {(viewer ? nav : custom ? BOTTOM_NAV.filter(n => nav.some(link => link.href === n.href)) : BOTTOM_NAV).map((n) => {
           const active = path === n.href || path.startsWith(n.href + "/");
           return (
             <Link key={n.href} href={n.href} className={active ? "active" : undefined} aria-current={active ? "page" : undefined}>

@@ -1,3 +1,4 @@
+import {RoleEditor, RoleOptions, roleName, type ShopRole} from "@/components/ShopRoles";
 import Link from "next/link";
 import Form from "@/components/ManagementForm";
 import { createClient } from "@/lib/supabase/server";
@@ -44,6 +45,7 @@ export default async function Operations({
   const members: Member[] = shop
     ? (await db.rpc("shop_team", { target: shopId })).data || []
     : [];
+  const roles: ShopRole[] = shop ? (await db.from("hisab_custom_roles").select("id,name,permissions,revision").eq("shop_id",shopId).order("name")).data || [] : [];
   const plan = shop
     ? (
         await db
@@ -63,12 +65,14 @@ export default async function Operations({
             {shop.created_at.slice(0, 10)} · Last invoice{" "}
             {shop.last_invoice?.slice(0, 10) || "None"}
           </p>
+          {owner && shopId && <><h3>Custom roles</h3><p>All shop members can read shop data. Choose which operations a role can write. Changes apply to everyone assigned that role.</p><RoleEditor shop={shopId}/>{roles.map(r=><RoleEditor key={r.id+":"+r.revision} role={r} shop={shopId}/>)}</>}
           <h3>Shop team</h3>
           {members.map((m) => (
-            <p key={m.member_id}>
-              {m.email} · {m.role} · Last sign-in{" "}
+            <div key={m.member_id}>
+              {m.email} · {roleName(m.role,roles)} · Last sign-in{" "}
               {m.last_sign_in?.slice(0, 10) || "None"}
-            </p>
+              {owner && m.role !== "owner" && <Form op="role" button="Assign role"><input type="hidden" name="target" value={m.member_id}/><label>Role<select name="role" defaultValue={m.role}><RoleOptions roles={roles}/></select></label></Form>}
+            </div>
           ))}
           <h3>Plan and renewal</h3>
           <p>

@@ -1,3 +1,4 @@
+import {RoleOptions, roleName, type ShopRole} from "@/components/ShopRoles";
 import Form from "@/components/ManagementForm";
 import { createClient } from "@/lib/supabase/server";
 import { getShop } from "@/lib/shop";
@@ -13,6 +14,7 @@ export default async function Team() {
         access.
       </p>
     );
+  const roles:ShopRole[]=(await db.from("hisab_custom_roles").select("id,name,permissions,revision").eq("shop_id",shop.id).order("name")).data || [];
   const [team, invites] = await Promise.all([
     db.rpc("shop_team", { target: shop.id }),
     db
@@ -32,15 +34,14 @@ export default async function Team() {
         {(team.data || []).map(
           (m: { member_id: string; email: string; role: string }) => (
             <div key={m.member_id}>
-              <strong>{m.email}</strong> · {m.role}
+              <strong>{m.email}</strong> · {roleName(m.role,roles)}
               {m.role !== "owner" && (
                 <Form op="role" button="Update role">
                   <input type="hidden" name="target" value={m.member_id} />
                   <label>
                     Shop role
                     <select name="role" defaultValue={m.role}>
-                      <option>manager</option>
-                      <option>viewer</option>
+                      <RoleOptions roles={roles}/>
                     </select>
                   </label>
                 </Form>
@@ -64,15 +65,14 @@ export default async function Team() {
           <label>
             Role
             <select name="role">
-              <option>viewer</option>
-              <option>manager</option>
+              <RoleOptions roles={roles}/>
             </select>
           </label>
         </Form>
         {(invites.data || []).map((i) => (
           <Form key={i.email} op="revoke" button="Cancel invitation">
             <input type="hidden" name="email" value={i.email} />
-            {i.email} · {i.role}
+            {i.email} · {roleName(i.role,roles)}
           </Form>
         ))}
       </section>
