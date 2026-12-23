@@ -8,6 +8,8 @@ export type Shop = {
   phone: string;
   invoice_prefix: string;
   next_invoice_no: number;
+  /** Added by a later migration — optional so pre-migration rows still typecheck. */
+  next_credit_note_no?: number;
   logo_url: string | null;
   upi_qr_url: string | null;
   upi_id: string;
@@ -76,6 +78,11 @@ export type Invoice = {
   pay_mode: string;
   paid: number;
   payments: Payment[];
+  /** Sum of credit-note totals against this invoice, when the caller has
+   *  fetched them (e.g. public invoice / dues). Absent = unknown, treat as 0. */
+  credit_total?: number;
+  /** Precomputed amount still due (total - credit_total - paid), when known. */
+  due?: number;
 };
 
 export type Purchase = {

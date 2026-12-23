@@ -1,40 +1,124 @@
+import type { Metadata } from "next";
 import { signUp } from "@/actions/auth";
 import { INDIAN_STATES } from "@/lib/states";
 import Link from "next/link";
+import AuthShell, { AuthBanner, SubmitButton } from "@/components/AuthShell";
+import { PasswordField } from "@/components/ui";
+
+export const metadata: Metadata = { title: "Create your shop — Hisab", robots: { index: false } };
 
 export default async function SignupPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    msg?: string;
+    email?: string;
+    shop_name?: string;
+    state?: string;
+  }>;
 }) {
   const sp = await searchParams;
+  const prefillState = sp.state && INDIAN_STATES.includes(sp.state) ? sp.state : "";
   return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, background: "linear-gradient(160deg, #0f172a, #1e293b 60%, #334155)" }}>
-      <div className="card" style={{ width: "100%", maxWidth: 420, padding: 36 }}>
-        <div style={{ textAlign: "center", marginBottom: 24 }}>
-          <img src="/logo.svg" alt="Hisab" width={52} height={52} style={{ borderRadius: 14, display: "inline-block", marginBottom: 14 }} />
-          <h1 style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.3 }}>Create your shop</h1>
-          <p style={{ color: "var(--mut)", fontSize: 13.5, marginTop: 4 }}>Start billing in minutes</p>
-        </div>
-        {sp.error && <p style={{ background: "var(--red-soft)", color: "#b91c1c", padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 16, fontWeight: 600 }}>{sp.error}</p>}
-        <form action={signUp}>
-          <label className="fld">Shop name</label>
-          <input className="inp" name="shop_name" required style={{ marginBottom: 14 }} />
-          <label className="fld">State (for GST)</label>
-          <select className="inp" name="state" required style={{ marginBottom: 14 }} defaultValue="">
-            <option value="" disabled>Select state…</option>
-            {INDIAN_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <label className="fld">Email</label>
-          <input className="inp" name="email" type="email" required style={{ marginBottom: 14 }} />
-          <label className="fld">Password</label>
-          <input className="inp" name="password" type="password" minLength={6} required style={{ marginBottom: 22 }} />
-          <button className="btn btn-primary" style={{ width: "100%", justifyContent: "center" }} type="submit">Create account</button>
-        </form>
+    <AuthShell
+      title="Create your shop"
+      subtitle="Start billing in minutes"
+      footer={
         <p style={{ textAlign: "center", fontSize: 13.5, marginTop: 18, color: "var(--mut)" }}>
-          Already have an account? <Link href="/login" style={{ color: "var(--brand)", fontWeight: 700, textDecoration: "none" }}>Sign in</Link>
+          Already have an account?{" "}
+          <Link href="/login" style={{ color: "var(--brand)", fontWeight: 700, textDecoration: "none" }}>
+            Sign in
+          </Link>
         </p>
-      </div>
-    </div>
+      }
+    >
+      <AuthBanner error={sp.error} msg={sp.msg} />
+      <form action={signUp}>
+        <div style={{ marginBottom: 14 }}>
+          <label className="fld" htmlFor="signup-shop">
+            Shop name
+          </label>
+          <input
+            className="inp"
+            id="signup-shop"
+            name="shop_name"
+            required
+            autoComplete="organization"
+            defaultValue={sp.shop_name || ""}
+          />
+        </div>
+        <div style={{ marginBottom: 14 }}>
+          <label className="fld" htmlFor="signup-state">
+            State (for GST)
+          </label>
+          <select className="inp" id="signup-state" name="state" required defaultValue={prefillState}>
+            <option value="" disabled>
+              Select state…
+            </option>
+            {INDIAN_STATES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div style={{ marginBottom: 14 }}>
+          <label className="fld" htmlFor="signup-email">
+            Email
+          </label>
+          <input
+            className="inp"
+            id="signup-email"
+            name="email"
+            type="email"
+            required
+            autoComplete="email"
+            defaultValue={sp.email || ""}
+          />
+        </div>
+        <PasswordField
+          id="signup-password"
+          name="password"
+          label="Password"
+          autoComplete="new-password"
+          minLength={8}
+          hint="At least 8 characters. Use a mix of letters and numbers."
+        />
+        <label
+          htmlFor="signup-terms"
+          style={{
+            display: "flex",
+            gap: 10,
+            alignItems: "flex-start",
+            fontSize: 13,
+            color: "var(--mut)",
+            margin: "4px 0 18px",
+            cursor: "pointer",
+            minHeight: 44,
+          }}
+        >
+          <input
+            id="signup-terms"
+            name="terms"
+            type="checkbox"
+            required
+            style={{ width: 18, height: 18, marginTop: 1, accentColor: "var(--brand)", flexShrink: 0 }}
+          />
+          <span>
+            I agree to the{" "}
+            <Link href="/terms" target="_blank" style={{ color: "var(--brand)", fontWeight: 600 }}>
+              Terms of Service
+            </Link>{" "}
+            and{" "}
+            <Link href="/privacy" target="_blank" style={{ color: "var(--brand)", fontWeight: 600 }}>
+              Privacy Policy
+            </Link>
+            .
+          </span>
+        </label>
+        <SubmitButton busyText="Creating account…">Create account</SubmitButton>
+      </form>
+    </AuthShell>
   );
 }

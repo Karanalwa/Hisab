@@ -1,0 +1,1555 @@
+-- ============================================================
+--  HISAB QA FIXES — one idempotent migration (23 Dec 2026 QA report)
+--
+--  HOW TO RUN (existing/live database):
+--    Supabase Dashboard > SQL Editor > New query > paste this whole
+--    file > Run. That is the only database step. Safe to run more than
+--    once, and safe before or after deploying the updated app (the app
+--    also works before this migration, using fallbacks) — but run it
+--    before onboarding any other shop.
+--
+--  WHAT IT DOES
+--    * profiles: clients can only SELECT their own row (closes the
+--      shop-takeover hole); the signup trigger still creates shop+profile.
+--    * storage shop-assets: public read; write/update/delete only inside
+--      your own "<shop_id>/..." folder; 2 MB, png/jpeg/webp only.
+--    * public_invoice(): whitelisted fields only (no shop_id, customer
+--      phone/GSTIN/address, paid or payments) + credit_total and due.
+--    * Creates any missing tables/columns (credit_notes, cash_register,
+--      stock_adjustments, expenses, shops.terms/signature_url/
+--      next_credit_note_no) and folds in every earlier migration.
+--    * RPCs validate money/stock server-side: create/update invoice,
+--      add_payment (capped at the real due incl. credit notes),
+--      create_credit_note (server-computed refund, cumulative return cap,
+--      always-incrementing number). New: stock_in, stock_adjust,
+--      delete_invoice (restores stock). Same names/signatures as before.
+--    * Check constraints + unique (shop_id, no) indexes, added NOT VALID
+--      and validated in an exception handler, so existing bad test rows
+--      cannot fail the migration — see the NOTICEs in section 7.
+--
+--  No data is deleted or rewritten, except the two number counters on
+--  shops, which are only ever raised past numbers already issued.
+-- ============================================================
+-- ============================================================
+--  1. TABLES
+--  "create table if not exists" everywhere: on an existing database the
+--  tables (and their data) are left untouched and only the missing
+--  columns/tables below are added. On a fresh database this creates the
+--  complete schema, check constraints included.
+-- ============================================================
+
+-- ---------- TENANTS ----------
+create table if not exists public.shops (
+  id                 uuid primary key default gen_random_uuid(),
+  name               text not null default 'My Shop',
+  address            text default '',
+  pin                text default '',
+  gstin              text default '',
+  state              text default '',
+  phone              text default '',
+  invoice_prefix     text not null default 'INV-',
+  next_invoice_no    int  not null default 1,
+  next_credit_note_no int not null default 1,
+  logo_url           text,
+  upi_qr_url         text,
+  upi_id             text default '',
+  terms              text default '',
+  signature_url      text,
+  created_at         timestamptz default now(),
+  constraint shops_next_invoice_no_positive     check (next_invoice_no > 0),
+  constraint shops_next_credit_note_no_positive check (next_credit_note_no > 0)
+);
+
+-- ---------- USER -> SHOP MAPPING ----------
+-- SECURITY: clients may only SELECT their own profile row (see RLS below).
+-- The shop_id link is written once by the signup trigger (security definer)
+-- and can never be repointed by a client, which closes the shop-takeover hole.
+create table if not exists public.profiles (
+  id         uuid primary key references auth.users(id) on delete cascade,
+  shop_id    uuid not null references public.shops(id) on delete cascade,
+  email      text,
+  role       text not null default 'owner',
+  created_at timestamptz default now()
+);
+create index if not exists profiles_shop_idx on public.profiles(shop_id);
+
+-- ---------- PRODUCTS ----------
+create table if not exists public.products (
+  id         uuid primary key default gen_random_uuid(),
+  shop_id    uuid not null references public.shops(id) on delete cascade,
+  name       text not null,
+  hsn        text default '',
+  unit       text default 'pcs',
+  price      numeric not null default 0,
+  gst        numeric not null default 0,
+  stock      numeric not null default 0,
+  low        numeric not null default 5,
+  cost       numeric not null default 0,
+  created_at timestamptz default now(),
+  constraint products_price_nonneg check (price >= 0),
+  constraint products_gst_slab     check (gst in (0, 5, 12, 18, 28)),
+  constraint products_stock_nonneg check (stock >= 0),
+  constraint products_low_nonneg   check (low >= 0),
+  constraint products_cost_nonneg  check (cost >= 0)
+);
+create index if not exists products_shop_idx on public.products(shop_id);
+
+-- ---------- CUSTOMERS ----------
+create table if not exists public.customers (
+  id         uuid primary key default gen_random_uuid(),
+  shop_id    uuid not null references public.shops(id) on delete cascade,
+  name       text not null,
+  phone      text default '',
+  gstin      text default '',
+  state      text default '',
+  address    text default '',
+  created_at timestamptz default now(),
+  constraint customers_gstin_format check (
+    gstin is null or gstin = ''
+    or gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
+  )
+);
+create index if not exists customers_shop_idx on public.customers(shop_id);
+
+-- ---------- INVOICES ----------
+create table if not exists public.invoices (
+  id               uuid primary key default gen_random_uuid(),
+  shop_id          uuid not null references public.shops(id) on delete cascade,
+  no               text not null,
+  date             date not null default current_date,
+  customer_id      uuid references public.customers(id) on delete set null,
+  customer_name    text default 'Walk-in Customer',
+  customer_gstin   text default '',
+  customer_state   text default '',
+  customer_phone   text default '',
+  customer_address text default '',
+  items            jsonb not null default '[]',
+  inter_state      boolean default false,
+  no_tax           boolean default false,
+  taxable          numeric default 0,
+  cgst             numeric default 0,
+  sgst             numeric default 0,
+  igst             numeric default 0,
+  round            numeric default 0,
+  total            numeric default 0,
+  pay_mode         text default 'Cash',
+  paid             numeric default 0,
+  payments         jsonb not null default '[]',
+  created_at       timestamptz default now(),
+  constraint invoices_amounts_nonneg check (
+    coalesce(taxable, 0) >= 0 and coalesce(cgst, 0) >= 0
+    and coalesce(sgst, 0) >= 0 and coalesce(igst, 0) >= 0
+    and coalesce(total, 0) >= 0 and coalesce(paid, 0) >= 0
+  ),
+  constraint invoices_paid_within_total check (
+    coalesce(paid, 0) <= coalesce(total, 0) + 0.01
+  ),
+  constraint invoices_pay_mode_valid check (
+    pay_mode is null or pay_mode in ('Cash', 'UPI', 'Card', 'Credit')
+  )
+);
+create index if not exists invoices_shop_idx     on public.invoices(shop_id);
+create index if not exists invoices_date_idx     on public.invoices(shop_id, date);
+create index if not exists invoices_customer_idx on public.invoices(customer_id);
+create index if not exists invoices_shop_created_idx on public.invoices(shop_id, created_at);
+
+-- ---------- PURCHASES (Stock In) ----------
+create table if not exists public.purchases (
+  id           uuid primary key default gen_random_uuid(),
+  shop_id      uuid not null references public.shops(id) on delete cascade,
+  date         date not null default current_date,
+  product_id   uuid references public.products(id) on delete set null,
+  product_name text default '',
+  qty          numeric not null default 0,
+  cost         numeric not null default 0,
+  supplier     text default '',
+  note         text default '',
+  created_at   timestamptz default now(),
+  constraint purchases_qty_positive check (qty > 0),
+  constraint purchases_cost_nonneg  check (cost >= 0)
+);
+create index if not exists purchases_shop_idx on public.purchases(shop_id);
+
+-- ---------- CREDIT NOTES (Sales Returns) ----------
+create table if not exists public.credit_notes (
+  id         uuid primary key default gen_random_uuid(),
+  shop_id    uuid not null references public.shops(id) on delete cascade,
+  invoice_id uuid not null references public.invoices(id) on delete cascade,
+  no         text not null,
+  date       date not null default current_date,
+  items      jsonb not null default '[]',
+  total      numeric not null default 0,
+  reason     text default '',
+  note       text default '',
+  created_at timestamptz default now(),
+  constraint credit_notes_total_nonneg check (total >= 0)
+);
+create index if not exists credit_notes_shop_idx    on public.credit_notes(shop_id);
+create index if not exists credit_notes_invoice_idx on public.credit_notes(invoice_id);
+create index if not exists credit_notes_date_idx    on public.credit_notes(shop_id, date);
+
+-- ---------- CASH REGISTER ----------
+create table if not exists public.cash_register (
+  id         uuid primary key default gen_random_uuid(),
+  shop_id    uuid not null references public.shops(id) on delete cascade,
+  date       date not null default current_date,
+  opening    numeric not null default 0,
+  expenses   numeric not null default 0,
+  closing    numeric not null default 0,
+  notes      text default '',
+  created_at timestamptz default now(),
+  unique (shop_id, date),
+  constraint cash_register_amounts_nonneg check (opening >= 0 and expenses >= 0 and closing >= 0)
+);
+create index if not exists cash_register_shop_idx on public.cash_register(shop_id);
+create index if not exists cash_register_date_idx on public.cash_register(shop_id, date);
+
+-- ---------- STOCK ADJUSTMENTS ----------
+create table if not exists public.stock_adjustments (
+  id           uuid primary key default gen_random_uuid(),
+  shop_id      uuid not null references public.shops(id) on delete cascade,
+  date         date not null default current_date,
+  product_id   uuid references public.products(id) on delete set null,
+  product_name text default '',
+  qty_change   numeric not null default 0,
+  reason       text not null default 'other',
+  note         text default '',
+  created_at   timestamptz default now(),
+  constraint stock_adjustments_qty_change_nonzero check (qty_change <> 0)
+);
+create index if not exists stock_adjustments_shop_idx on public.stock_adjustments(shop_id);
+create index if not exists stock_adjustments_date_idx on public.stock_adjustments(shop_id, date);
+
+-- ---------- EXPENSES ----------
+create table if not exists public.expenses (
+  id          uuid primary key default gen_random_uuid(),
+  shop_id     uuid not null references public.shops(id) on delete cascade,
+  date        date not null default current_date,
+  category    text not null default 'Other',
+  amount      numeric not null default 0,
+  description text default '',
+  created_at  timestamptz default now(),
+  constraint expenses_amount_positive check (amount > 0)
+);
+create index if not exists expenses_shop_idx on public.expenses(shop_id);
+create index if not exists expenses_date_idx on public.expenses(shop_id, date);
+
+-- ============================================================
+--  2. COLUMNS THAT OLDER DATABASES MAY BE MISSING (schema drift)
+-- ============================================================
+alter table public.shops    add column if not exists terms text default '';
+alter table public.shops    add column if not exists signature_url text;
+alter table public.shops    add column if not exists next_credit_note_no int not null default 1;
+alter table public.invoices add column if not exists no_tax boolean default false;
+alter table public.invoices add column if not exists payments jsonb not null default '[]';
+
+-- Keep the number counters ahead of every number already issued, so a
+-- drifted/seeded database can never hand out a duplicate invoice or
+-- credit-note number. This only ever RAISES a counter (a gap is harmless);
+-- re-running it after new bills are issued is a no-op. Old credit notes
+-- were numbered from next_invoice_no without incrementing it, so their
+-- numbers are folded in here too.
+update public.shops s set
+  next_invoice_no = greatest(
+    coalesce(s.next_invoice_no, 1), 1,
+    coalesce((select max(substring(i.no from '([0-9]+)$')::int) + 1
+                from public.invoices i
+               where i.shop_id = s.id and i.no ~ '[0-9]+$'
+                 and length(substring(i.no from '([0-9]+)$')) <= 9), 1)
+  ),
+  next_credit_note_no = greatest(
+    coalesce(s.next_credit_note_no, 1), 1,
+    coalesce((select max(substring(c.no from '([0-9]+)$')::int) + 1
+                from public.credit_notes c
+               where c.shop_id = s.id and c.no ~ '[0-9]+$'
+                 and length(substring(c.no from '([0-9]+)$')) <= 9), 1)
+  );
+
+-- ============================================================
+--  3. HELPERS + SIGNUP TRIGGER
+-- ============================================================
+
+-- Current user's shop id (null when signed out / no profile yet).
+create or replace function public.auth_shop_id()
+returns uuid language sql stable security definer set search_path = public as $$
+  select shop_id from public.profiles where id = auth.uid()
+$$;
+revoke all on function public.auth_shop_id() from public;
+grant execute on function public.auth_shop_id() to anon, authenticated;
+
+-- New auth user -> new shop + profile. Security definer, so it can write
+-- profiles even though clients themselves have no insert policy (below).
+-- shop_name / state are read from the signup metadata.
+create or replace function public.handle_new_user()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare new_shop uuid;
+begin
+  insert into public.shops (name, state)
+  values (
+    coalesce(nullif(new.raw_user_meta_data->>'shop_name', ''), 'My Shop'),
+    coalesce(new.raw_user_meta_data->>'state', '')
+  )
+  returning id into new_shop;
+
+  insert into public.profiles (id, shop_id, email)
+  values (new.id, new_shop, new.email);
+
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ============================================================
+--  4. RPCs — all security definer, all re-check the caller's shop and
+--  validate money/stock inputs server-side. Names and argument lists are
+--  unchanged from the originals (the app already calls them this way).
+-- ============================================================
+
+-- ---------- create_invoice (19 args): numbering + stock, atomically ----------
+create or replace function public.create_invoice(
+  p_date date,
+  p_customer_id uuid,
+  p_customer_name text,
+  p_customer_gstin text,
+  p_customer_state text,
+  p_customer_phone text,
+  p_customer_address text,
+  p_items jsonb,
+  p_inter_state boolean,
+  p_no_tax boolean,
+  p_taxable numeric,
+  p_cgst numeric,
+  p_sgst numeric,
+  p_igst numeric,
+  p_round numeric,
+  p_total numeric,
+  p_pay_mode text,
+  p_paid numeric,
+  p_payments jsonb
+) returns public.invoices
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop uuid := public.auth_shop_id();
+  v_inv  public.invoices;
+  it     jsonb;
+  v_pid  text;
+  v_qty  numeric;
+  v_price numeric;
+  v_disc numeric;
+  v_gst  numeric;
+  v_stock numeric;
+  v_pname text;
+  v_lines int;
+  v_tol  numeric;
+  v_taxable_calc numeric := 0;
+  v_tax_calc     numeric := 0;
+  v_prefix text;
+  v_no     int;
+begin
+
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Invoice must have at least one item';
+  end if;
+  if p_pay_mode is null or p_pay_mode not in ('Cash', 'UPI', 'Card', 'Credit') then
+    raise exception 'Invalid payment mode: %', coalesce(p_pay_mode, '(none)');
+  end if;
+  if p_taxable is null or p_cgst is null or p_sgst is null or p_igst is null
+     or p_total is null or p_paid is null then
+    raise exception 'Invoice totals are required';
+  end if;
+  if p_taxable < 0 or p_cgst < 0 or p_sgst < 0 or p_igst < 0 or p_total < 0 then
+    raise exception 'Invoice amounts cannot be negative';
+  end if;
+  if p_paid < 0 or p_paid > p_total + 0.01 then
+    raise exception 'Paid amount (%) must be between 0 and the invoice total (%)', p_paid, p_total;
+  end if;
+  if abs(coalesce(p_round, 0)) > 1 then
+    raise exception 'Round-off must be within 1 rupee';
+  end if;
+  if p_payments is not null and jsonb_typeof(p_payments) <> 'array' then
+    raise exception 'Payments must be a list';
+  end if;
+  for it in select * from jsonb_array_elements(coalesce(p_payments, '[]'::jsonb)) loop
+    if jsonb_typeof(it) <> 'object'
+       or jsonb_typeof(it->'amount') is distinct from 'number'
+       or (it->>'amount')::numeric < 0 then
+      raise exception 'Invalid payment entry';
+    end if;
+    if coalesce(it->>'mode', 'Cash') not in ('Cash', 'UPI', 'Card', 'Credit', 'Cheque', 'Bank') then
+      raise exception 'Invalid payment mode in payments: %', it->>'mode';
+    end if;
+  end loop;
+  if p_customer_id is not null and not exists (
+    select 1 from public.customers where id = p_customer_id and shop_id = v_shop
+  ) then
+    raise exception 'Customer not found in your shop';
+  end if;
+
+  -- Per-line validation + recompute taxable/tax from the lines themselves,
+  -- so client-sent totals cannot quietly disagree with the items.
+  v_lines := jsonb_array_length(p_items);
+  for it in select * from jsonb_array_elements(p_items) loop
+    if jsonb_typeof(it) <> 'object' then
+      raise exception 'Invalid invoice item';
+    end if;
+    if coalesce(btrim(it->>'name'), '') = '' then
+      raise exception 'Every invoice item needs a name';
+    end if;
+    if jsonb_typeof(it->'qty') is distinct from 'number'
+       or jsonb_typeof(it->'price') is distinct from 'number' then
+      raise exception 'Item "%" needs a numeric quantity and price', it->>'name';
+    end if;
+    if (it ? 'disc') and jsonb_typeof(it->'disc') not in ('number', 'null') then
+      raise exception 'Discount for "%" must be a number', it->>'name';
+    end if;
+    if (it ? 'gst') and jsonb_typeof(it->'gst') not in ('number', 'null') then
+      raise exception 'GST rate for "%" must be a number', it->>'name';
+    end if;
+    v_qty   := (it->>'qty')::numeric;
+    v_price := (it->>'price')::numeric;
+    v_disc  := case when jsonb_typeof(it->'disc') = 'number' then (it->>'disc')::numeric else 0 end;
+    v_gst   := case when jsonb_typeof(it->'gst')  = 'number' then (it->>'gst')::numeric  else 0 end;
+    if v_qty <= 0 then
+      raise exception 'Quantity for "%" must be more than 0', it->>'name';
+    end if;
+    if v_price < 0 then
+      raise exception 'Price for "%" cannot be negative', it->>'name';
+    end if;
+    if v_disc < 0 or v_disc > 100 then
+      raise exception 'Discount for "%" must be between 0 and 100%%', it->>'name';
+    end if;
+    if not coalesce(p_no_tax, false) and v_gst not in (0, 5, 12, 18, 28) then
+      raise exception 'GST rate for "%" must be 0, 5, 12, 18 or 28%%', it->>'name';
+    end if;
+    v_pid := nullif(btrim(coalesce(it->>'productId', '')), '');
+    if v_pid is not null
+       and v_pid !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+      raise exception 'Invalid product id for "%"', it->>'name';
+    end if;
+    v_taxable_calc := v_taxable_calc + v_qty * v_price * (1 - v_disc / 100);
+    if not coalesce(p_no_tax, false) then
+      v_tax_calc := v_tax_calc + v_qty * v_price * (1 - v_disc / 100) * v_gst / 100;
+    end if;
+  end loop;
+
+  -- Tolerances: the app rounds each line to 2dp, so allow a couple of paise
+  -- per line on taxable/tax, and 1 rupee on the (rupee-rounded) total.
+  v_tol := 0.02 * v_lines + 0.05;
+  if abs(p_taxable - v_taxable_calc) > v_tol then
+    raise exception 'Taxable amount does not match the items (expected about %)',
+      round(v_taxable_calc, 2);
+  end if;
+  if coalesce(p_no_tax, false) then
+    if p_cgst > v_tol or p_sgst > v_tol or p_igst > v_tol then
+      raise exception 'Tax amounts must be 0 on a no-tax bill';
+    end if;
+  elsif coalesce(p_inter_state, false) then
+    if abs(p_igst - v_tax_calc) > v_tol or p_cgst > v_tol or p_sgst > v_tol then
+      raise exception 'IGST does not match the items (expected about %)', round(v_tax_calc, 2);
+    end if;
+  else
+    if abs(p_cgst - v_tax_calc / 2) > v_tol
+       or abs(p_sgst - v_tax_calc / 2) > v_tol or p_igst > v_tol then
+      raise exception 'CGST/SGST do not match the items (expected about % each)',
+        round(v_tax_calc / 2, 2);
+    end if;
+  end if;
+  if abs(p_total - (p_taxable + p_cgst + p_sgst + p_igst + coalesce(p_round, 0))) > 1 then
+    raise exception 'Invoice total does not match taxable + tax + round-off';
+  end if;
+  if abs(p_total - (v_taxable_calc + v_tax_calc)) > 1 then
+    raise exception 'Invoice total does not match the items (expected about %)',
+      round(v_taxable_calc + v_tax_calc, 2);
+  end if;
+
+  -- Lock the shop row so two sales cannot grab the same number.
+  select invoice_prefix, next_invoice_no into v_prefix, v_no
+    from public.shops where id = v_shop for update;
+  if not found then raise exception 'Shop not found'; end if;
+
+
+  for it in select * from jsonb_array_elements(p_items) loop
+    v_pid := nullif(btrim(coalesce(it->>'productId', '')), '');
+    if v_pid is not null then
+      v_qty := (it->>'qty')::numeric;
+      select stock, name into v_stock, v_pname
+        from public.products
+       where id = v_pid::uuid and shop_id = v_shop
+       for update;
+      if not found then
+        raise exception 'Product "%" was not found in your shop', coalesce(it->>'name', v_pid);
+      end if;
+      if v_stock < v_qty then
+        raise exception 'Not enough stock for "%": % available, % billed', v_pname, v_stock, v_qty;
+      end if;
+      update public.products set stock = stock - v_qty
+       where id = v_pid::uuid and shop_id = v_shop;
+    end if;
+  end loop;
+
+  insert into public.invoices (
+    shop_id, no, date, customer_id, customer_name, customer_gstin,
+    customer_state, customer_phone, customer_address, items, inter_state,
+    no_tax, taxable, cgst, sgst, igst, round, total, pay_mode, paid, payments
+  ) values (
+    v_shop, coalesce(v_prefix, 'INV-') || lpad(v_no::text, 4, '0'),
+    coalesce(p_date, current_date), p_customer_id,
+    coalesce(nullif(btrim(p_customer_name), ''), 'Walk-in Customer'),
+    coalesce(p_customer_gstin, ''), coalesce(p_customer_state, ''),
+    coalesce(p_customer_phone, ''), coalesce(p_customer_address, ''),
+    p_items, coalesce(p_inter_state, false), coalesce(p_no_tax, false),
+    p_taxable, p_cgst, p_sgst, p_igst, coalesce(p_round, 0), p_total,
+    p_pay_mode, p_paid, coalesce(p_payments, '[]'::jsonb)
+  ) returning * into v_inv;
+
+  update public.shops set next_invoice_no = next_invoice_no + 1 where id = v_shop;
+
+  return v_inv;
+end $$;
+revoke all on function public.create_invoice(date,uuid,text,text,text,text,text,jsonb,boolean,boolean,numeric,numeric,numeric,numeric,numeric,numeric,text,numeric,jsonb) from public, anon;
+grant execute on function public.create_invoice(date,uuid,text,text,text,text,text,jsonb,boolean,boolean,numeric,numeric,numeric,numeric,numeric,numeric,text,numeric,jsonb) to authenticated;
+
+-- ---------- update_invoice (19 args): restore old stock, deduct new ----------
+-- Restoring the old quantities first means "stock + old qty >= new qty" is
+-- exactly the check the deduction step performs; if it raises, the whole
+-- transaction (including the restore) rolls back.
+create or replace function public.update_invoice(
+  p_id uuid,
+  p_customer_id uuid,
+  p_customer_name text,
+  p_customer_gstin text,
+  p_customer_state text,
+  p_customer_phone text,
+  p_customer_address text,
+  p_items jsonb,
+  p_inter_state boolean,
+  p_no_tax boolean,
+  p_taxable numeric,
+  p_cgst numeric,
+  p_sgst numeric,
+  p_igst numeric,
+  p_round numeric,
+  p_total numeric,
+  p_pay_mode text,
+  p_paid numeric,
+  p_payments jsonb
+) returns public.invoices
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop uuid := public.auth_shop_id();
+  v_inv  public.invoices;
+  it     jsonb;
+  v_pid  text;
+  v_qty  numeric;
+  v_price numeric;
+  v_disc numeric;
+  v_gst  numeric;
+  v_stock numeric;
+  v_pname text;
+  v_lines int;
+  v_tol  numeric;
+  v_taxable_calc numeric := 0;
+  v_tax_calc     numeric := 0;
+  old_it jsonb;
+begin
+
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Invoice must have at least one item';
+  end if;
+  if p_pay_mode is null or p_pay_mode not in ('Cash', 'UPI', 'Card', 'Credit') then
+    raise exception 'Invalid payment mode: %', coalesce(p_pay_mode, '(none)');
+  end if;
+  if p_taxable is null or p_cgst is null or p_sgst is null or p_igst is null
+     or p_total is null or p_paid is null then
+    raise exception 'Invoice totals are required';
+  end if;
+  if p_taxable < 0 or p_cgst < 0 or p_sgst < 0 or p_igst < 0 or p_total < 0 then
+    raise exception 'Invoice amounts cannot be negative';
+  end if;
+  if p_paid < 0 or p_paid > p_total + 0.01 then
+    raise exception 'Paid amount (%) must be between 0 and the invoice total (%)', p_paid, p_total;
+  end if;
+  if abs(coalesce(p_round, 0)) > 1 then
+    raise exception 'Round-off must be within 1 rupee';
+  end if;
+  if p_payments is not null and jsonb_typeof(p_payments) <> 'array' then
+    raise exception 'Payments must be a list';
+  end if;
+  for it in select * from jsonb_array_elements(coalesce(p_payments, '[]'::jsonb)) loop
+    if jsonb_typeof(it) <> 'object'
+       or jsonb_typeof(it->'amount') is distinct from 'number'
+       or (it->>'amount')::numeric < 0 then
+      raise exception 'Invalid payment entry';
+    end if;
+    if coalesce(it->>'mode', 'Cash') not in ('Cash', 'UPI', 'Card', 'Credit', 'Cheque', 'Bank') then
+      raise exception 'Invalid payment mode in payments: %', it->>'mode';
+    end if;
+  end loop;
+  if p_customer_id is not null and not exists (
+    select 1 from public.customers where id = p_customer_id and shop_id = v_shop
+  ) then
+    raise exception 'Customer not found in your shop';
+  end if;
+
+  -- Per-line validation + recompute taxable/tax from the lines themselves,
+  -- so client-sent totals cannot quietly disagree with the items.
+  v_lines := jsonb_array_length(p_items);
+  for it in select * from jsonb_array_elements(p_items) loop
+    if jsonb_typeof(it) <> 'object' then
+      raise exception 'Invalid invoice item';
+    end if;
+    if coalesce(btrim(it->>'name'), '') = '' then
+      raise exception 'Every invoice item needs a name';
+    end if;
+    if jsonb_typeof(it->'qty') is distinct from 'number'
+       or jsonb_typeof(it->'price') is distinct from 'number' then
+      raise exception 'Item "%" needs a numeric quantity and price', it->>'name';
+    end if;
+    if (it ? 'disc') and jsonb_typeof(it->'disc') not in ('number', 'null') then
+      raise exception 'Discount for "%" must be a number', it->>'name';
+    end if;
+    if (it ? 'gst') and jsonb_typeof(it->'gst') not in ('number', 'null') then
+      raise exception 'GST rate for "%" must be a number', it->>'name';
+    end if;
+    v_qty   := (it->>'qty')::numeric;
+    v_price := (it->>'price')::numeric;
+    v_disc  := case when jsonb_typeof(it->'disc') = 'number' then (it->>'disc')::numeric else 0 end;
+    v_gst   := case when jsonb_typeof(it->'gst')  = 'number' then (it->>'gst')::numeric  else 0 end;
+    if v_qty <= 0 then
+      raise exception 'Quantity for "%" must be more than 0', it->>'name';
+    end if;
+    if v_price < 0 then
+      raise exception 'Price for "%" cannot be negative', it->>'name';
+    end if;
+    if v_disc < 0 or v_disc > 100 then
+      raise exception 'Discount for "%" must be between 0 and 100%%', it->>'name';
+    end if;
+    if not coalesce(p_no_tax, false) and v_gst not in (0, 5, 12, 18, 28) then
+      raise exception 'GST rate for "%" must be 0, 5, 12, 18 or 28%%', it->>'name';
+    end if;
+    v_pid := nullif(btrim(coalesce(it->>'productId', '')), '');
+    if v_pid is not null
+       and v_pid !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+      raise exception 'Invalid product id for "%"', it->>'name';
+    end if;
+    v_taxable_calc := v_taxable_calc + v_qty * v_price * (1 - v_disc / 100);
+    if not coalesce(p_no_tax, false) then
+      v_tax_calc := v_tax_calc + v_qty * v_price * (1 - v_disc / 100) * v_gst / 100;
+    end if;
+  end loop;
+
+  -- Tolerances: the app rounds each line to 2dp, so allow a couple of paise
+  -- per line on taxable/tax, and 1 rupee on the (rupee-rounded) total.
+  v_tol := 0.02 * v_lines + 0.05;
+  if abs(p_taxable - v_taxable_calc) > v_tol then
+    raise exception 'Taxable amount does not match the items (expected about %)',
+      round(v_taxable_calc, 2);
+  end if;
+  if coalesce(p_no_tax, false) then
+    if p_cgst > v_tol or p_sgst > v_tol or p_igst > v_tol then
+      raise exception 'Tax amounts must be 0 on a no-tax bill';
+    end if;
+  elsif coalesce(p_inter_state, false) then
+    if abs(p_igst - v_tax_calc) > v_tol or p_cgst > v_tol or p_sgst > v_tol then
+      raise exception 'IGST does not match the items (expected about %)', round(v_tax_calc, 2);
+    end if;
+  else
+    if abs(p_cgst - v_tax_calc / 2) > v_tol
+       or abs(p_sgst - v_tax_calc / 2) > v_tol or p_igst > v_tol then
+      raise exception 'CGST/SGST do not match the items (expected about % each)',
+        round(v_tax_calc / 2, 2);
+    end if;
+  end if;
+  if abs(p_total - (p_taxable + p_cgst + p_sgst + p_igst + coalesce(p_round, 0))) > 1 then
+    raise exception 'Invoice total does not match taxable + tax + round-off';
+  end if;
+  if abs(p_total - (v_taxable_calc + v_tax_calc)) > 1 then
+    raise exception 'Invoice total does not match the items (expected about %)',
+      round(v_taxable_calc + v_tax_calc, 2);
+  end if;
+
+  select * into v_inv from public.invoices
+   where id = p_id and shop_id = v_shop for update;
+  if not found then raise exception 'Invoice not found'; end if;
+
+  -- Put the old quantities back (skip service lines, deleted products and
+  -- any legacy line whose qty is not a number).
+  for old_it in select * from jsonb_array_elements(coalesce(v_inv.items, '[]'::jsonb)) loop
+    v_pid := nullif(btrim(coalesce(old_it->>'productId', '')), '');
+    if v_pid is not null
+       and v_pid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+       and jsonb_typeof(old_it->'qty') = 'number' then
+      update public.products
+         set stock = stock + (old_it->>'qty')::numeric
+       where id = v_pid::uuid and shop_id = v_shop;
+    end if;
+  end loop;
+
+
+  for it in select * from jsonb_array_elements(p_items) loop
+    v_pid := nullif(btrim(coalesce(it->>'productId', '')), '');
+    if v_pid is not null then
+      v_qty := (it->>'qty')::numeric;
+      select stock, name into v_stock, v_pname
+        from public.products
+       where id = v_pid::uuid and shop_id = v_shop
+       for update;
+      if not found then
+        raise exception 'Product "%" was not found in your shop', coalesce(it->>'name', v_pid);
+      end if;
+      if v_stock < v_qty then
+        raise exception 'Not enough stock for "%": % available, % billed', v_pname, v_stock, v_qty;
+      end if;
+      update public.products set stock = stock - v_qty
+       where id = v_pid::uuid and shop_id = v_shop;
+    end if;
+  end loop;
+
+  update public.invoices set
+    customer_id = p_customer_id,
+    customer_name = coalesce(nullif(btrim(p_customer_name), ''), 'Walk-in Customer'),
+    customer_gstin = coalesce(p_customer_gstin, ''),
+    customer_state = coalesce(p_customer_state, ''),
+    customer_phone = coalesce(p_customer_phone, ''),
+    customer_address = coalesce(p_customer_address, ''),
+    items = p_items,
+    inter_state = coalesce(p_inter_state, false),
+    no_tax = coalesce(p_no_tax, false),
+    taxable = p_taxable, cgst = p_cgst, sgst = p_sgst, igst = p_igst,
+    round = coalesce(p_round, 0), total = p_total,
+    pay_mode = p_pay_mode, paid = p_paid,
+    payments = coalesce(p_payments, '[]'::jsonb)
+   where id = p_id and shop_id = v_shop
+   returning * into v_inv;
+
+  return v_inv;
+end $$;
+revoke all on function public.update_invoice(uuid,uuid,text,text,text,text,text,jsonb,boolean,boolean,numeric,numeric,numeric,numeric,numeric,numeric,text,numeric,jsonb) from public, anon;
+grant execute on function public.update_invoice(uuid,uuid,text,text,text,text,text,jsonb,boolean,boolean,numeric,numeric,numeric,numeric,numeric,numeric,text,numeric,jsonb) to authenticated;
+
+-- ---------- add_payment (4 args): collect against the real due ----------
+-- Due = total - paid - credit notes. Overpayment is rejected, not stored.
+create or replace function public.add_payment(
+  p_invoice_id uuid, p_amount numeric, p_mode text, p_date date
+) returns public.invoices
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop   uuid := public.auth_shop_id();
+  v_inv    public.invoices;
+  v_credit numeric;
+  v_due    numeric;
+begin
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+  if p_amount is null or p_amount <= 0 then
+    raise exception 'Payment amount must be more than 0';
+  end if;
+  if p_mode is null or p_mode not in ('Cash', 'UPI', 'Card', 'Cheque', 'Bank') then
+    raise exception 'Invalid payment mode: %', coalesce(p_mode, '(none)');
+  end if;
+
+  select * into v_inv from public.invoices
+   where id = p_invoice_id and shop_id = v_shop for update;
+  if not found then raise exception 'Invoice not found'; end if;
+
+  select coalesce(sum(total), 0) into v_credit
+    from public.credit_notes
+   where invoice_id = p_invoice_id and shop_id = v_shop;
+
+  v_due := coalesce(v_inv.total, 0) - coalesce(v_inv.paid, 0) - v_credit;
+  if p_amount > v_due + 0.01 then
+    raise exception 'Payment (%) is more than the amount due (%)',
+      p_amount, greatest(round(v_due, 2), 0);
+  end if;
+
+  update public.invoices
+     set paid = round(coalesce(paid, 0) + p_amount, 2),
+         payments = coalesce(payments, '[]'::jsonb) || jsonb_build_array(
+           jsonb_build_object('date', coalesce(p_date, current_date),
+                              'amount', p_amount, 'mode', p_mode))
+   where id = p_invoice_id and shop_id = v_shop
+   returning * into v_inv;
+
+  return v_inv;
+end $$;
+revoke all on function public.add_payment(uuid,numeric,text,date) from public, anon;
+grant execute on function public.add_payment(uuid,numeric,text,date) to authenticated;
+
+-- ---------- create_credit_note (6 args): sales return ----------
+-- p_total is kept for compatibility but IGNORED: the refund is recomputed
+-- server-side pro-rata from the original invoice lines, honouring each
+-- line's discount and the invoice's no-tax flag. Returned quantity per
+-- product (or per name for service lines) can never exceed what was billed,
+-- counting all earlier credit notes on the invoice. The credit-note number
+-- comes from shops.next_credit_note_no and always increments.
+create or replace function public.create_credit_note(
+  p_invoice_id uuid,
+  p_date date,
+  p_items jsonb,
+  p_total numeric,
+  p_reason text,
+  p_note text
+) returns public.credit_notes
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop    uuid := public.auth_shop_id();
+  v_inv     public.invoices;
+  v_prefix  text;
+  v_no      int;
+  v_cn      public.credit_notes;
+  it        jsonb;
+  orig      jsonb;
+  v_key     text;
+  v_qty     numeric;
+  v_orig_qty     numeric;
+  v_orig_taxable numeric;
+  v_orig_tax     numeric;
+  v_returned_qty numeric;
+  v_requested_qty numeric;
+  v_line_taxable numeric;
+  v_line_tax     numeric;
+  v_total   numeric := 0;
+  v_items_out jsonb := '[]'::jsonb;
+begin
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Select at least one item to return';
+  end if;
+
+  -- Lock the invoice: serialises credit notes (and payments/edits) on it,
+  -- so the cumulative-returned check below cannot race.
+  select * into v_inv from public.invoices
+   where id = p_invoice_id and shop_id = v_shop for update;
+  if not found then raise exception 'Invoice not found'; end if;
+
+  for it in select * from jsonb_array_elements(p_items) loop
+    if jsonb_typeof(it) <> 'object'
+       or jsonb_typeof(it->'qty') is distinct from 'number' then
+      raise exception 'Invalid return item';
+    end if;
+    v_qty := (it->>'qty')::numeric;
+    if v_qty <= 0 then
+      raise exception 'Return quantity for "%" must be more than 0',
+        coalesce(it->>'name', 'item');
+    end if;
+    -- Match original lines by productId, or by name for service lines.
+    v_key := coalesce(nullif(btrim(coalesce(it->>'productId', '')), ''),
+                      'name:' || lower(btrim(coalesce(it->>'name', ''))));
+
+    -- What was billed for this key, and its taxable/tax value. If the same
+    -- product was billed on several lines at different prices, the refund
+    -- uses the quantity-weighted average unit value.
+    select coalesce(sum((o->>'qty')::numeric), 0),
+           coalesce(sum((o->>'qty')::numeric
+             * (case when jsonb_typeof(o->'price') = 'number' then (o->>'price')::numeric else 0 end)
+             * (1 - (case when jsonb_typeof(o->'disc') = 'number' then (o->>'disc')::numeric else 0 end) / 100)), 0),
+           coalesce(sum((o->>'qty')::numeric
+             * (case when jsonb_typeof(o->'price') = 'number' then (o->>'price')::numeric else 0 end)
+             * (1 - (case when jsonb_typeof(o->'disc') = 'number' then (o->>'disc')::numeric else 0 end) / 100)
+             * (case when coalesce(v_inv.no_tax, false) then 0
+                     when jsonb_typeof(o->'gst') = 'number' then (o->>'gst')::numeric
+                     else 0 end) / 100), 0)
+      into v_orig_qty, v_orig_taxable, v_orig_tax
+      from jsonb_array_elements(coalesce(v_inv.items, '[]'::jsonb)) o
+     where jsonb_typeof(o->'qty') = 'number'
+       and coalesce(nullif(btrim(coalesce(o->>'productId', '')), ''),
+                    'name:' || lower(btrim(coalesce(o->>'name', '')))) = v_key;
+
+    if v_orig_qty <= 0 then
+      raise exception 'Item "%" is not on invoice %',
+        coalesce(it->>'name', v_key), v_inv.no;
+    end if;
+
+    select coalesce(sum((c->>'qty')::numeric), 0) into v_returned_qty
+      from public.credit_notes cn,
+           jsonb_array_elements(coalesce(cn.items, '[]'::jsonb)) c
+     where cn.invoice_id = v_inv.id and cn.shop_id = v_shop
+       and jsonb_typeof(c->'qty') = 'number'
+       and coalesce(nullif(btrim(coalesce(c->>'productId', '')), ''),
+                    'name:' || lower(btrim(coalesce(c->>'name', '')))) = v_key;
+
+    select coalesce(sum((c->>'qty')::numeric), 0) into v_requested_qty
+      from jsonb_array_elements(v_items_out) c
+     where coalesce(nullif(btrim(coalesce(c->>'productId', '')), ''),
+                    'name:' || lower(btrim(coalesce(c->>'name', '')))) = v_key;
+
+    if v_returned_qty + v_requested_qty + v_qty > v_orig_qty + 0.000001 then
+      raise exception 'Cannot return % of "%": only % of % billed can still be returned',
+        v_qty, coalesce(it->>'name', v_key),
+        greatest(v_orig_qty - v_returned_qty - v_requested_qty, 0), v_orig_qty;
+    end if;
+
+    -- Representative original line for display fields (name/hsn/price/gst/disc).
+    select o into orig
+      from jsonb_array_elements(coalesce(v_inv.items, '[]'::jsonb)) o
+     where coalesce(nullif(btrim(coalesce(o->>'productId', '')), ''),
+                    'name:' || lower(btrim(coalesce(o->>'name', '')))) = v_key
+     limit 1;
+
+    v_line_taxable := v_orig_taxable / v_orig_qty * v_qty;
+    v_line_tax     := v_orig_tax / v_orig_qty * v_qty;
+    v_total := v_total + v_line_taxable + v_line_tax;
+
+    v_items_out := v_items_out || jsonb_build_array(jsonb_build_object(
+      'productId', coalesce(nullif(btrim(coalesce(it->>'productId', '')), ''), ''),
+      'name',      coalesce(orig->>'name', it->>'name', ''),
+      'hsn',       coalesce(orig->>'hsn', ''),
+      'price',     case when jsonb_typeof(orig->'price') = 'number' then (orig->>'price')::numeric else 0 end,
+      'gst',       case when coalesce(v_inv.no_tax, false) then 0
+                        when jsonb_typeof(orig->'gst') = 'number' then (orig->>'gst')::numeric
+                        else 0 end,
+      'disc',      case when jsonb_typeof(orig->'disc') = 'number' then (orig->>'disc')::numeric else 0 end,
+      'qty',       v_qty,
+      'taxable',   round(v_line_taxable, 2),
+      'gstAmt',    round(v_line_tax, 2),
+      'amount',    round(v_line_taxable + v_line_tax, 2)
+    ));
+  end loop;
+
+  -- Number from the shop counter, under the shop row lock, always advancing.
+  select invoice_prefix, next_credit_note_no into v_prefix, v_no
+    from public.shops where id = v_shop for update;
+  if not found then raise exception 'Shop not found'; end if;
+  update public.shops
+     set next_credit_note_no = next_credit_note_no + 1
+   where id = v_shop;
+
+  -- Restore stock for returned inventory lines (a since-deleted product is
+  -- simply skipped; the refund record still stands).
+  for it in select * from jsonb_array_elements(v_items_out) loop
+    if coalesce(it->>'productId', '') <> ''
+       and (it->>'productId') ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+      update public.products
+         set stock = stock + (it->>'qty')::numeric
+       where id = (it->>'productId')::uuid and shop_id = v_shop;
+    end if;
+  end loop;
+
+  insert into public.credit_notes (
+    shop_id, invoice_id, no, date, items, total, reason, note
+  ) values (
+    v_shop, p_invoice_id,
+    coalesce(v_prefix, 'INV-') || 'CN-' || lpad(v_no::text, 4, '0'),
+    coalesce(p_date, current_date), v_items_out, round(v_total, 2),
+    coalesce(p_reason, ''), coalesce(p_note, '')
+  ) returning * into v_cn;
+
+  return v_cn;
+end $$;
+revoke all on function public.create_credit_note(uuid,date,jsonb,numeric,text,text) from public, anon;
+grant execute on function public.create_credit_note(uuid,date,jsonb,numeric,text,text) to authenticated;
+
+-- ---------- stock_in: purchase + stock + latest cost, atomically ----------
+-- Returns the inserted purchases row. Cost is only overwritten when > 0,
+-- so a free/replacement stock-in does not wipe the known cost.
+create or replace function public.stock_in(
+  p_product_id uuid, p_date date, p_qty numeric,
+  p_cost numeric, p_supplier text, p_note text
+) returns public.purchases
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop uuid := public.auth_shop_id();
+  v_prod public.products;
+  v_pur  public.purchases;
+begin
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+  if p_qty is null or p_qty <= 0 then
+    raise exception 'Stock-in quantity must be more than 0';
+  end if;
+  if p_cost is null or p_cost < 0 then
+    raise exception 'Stock-in cost cannot be negative';
+  end if;
+
+  select * into v_prod from public.products
+   where id = p_product_id and shop_id = v_shop for update;
+  if not found then raise exception 'Product not found in your shop'; end if;
+
+  insert into public.purchases (
+    shop_id, date, product_id, product_name, qty, cost, supplier, note
+  ) values (
+    v_shop, coalesce(p_date, current_date), v_prod.id, v_prod.name,
+    p_qty, p_cost, coalesce(p_supplier, ''), coalesce(p_note, '')
+  ) returning * into v_pur;
+
+  update public.products
+     set stock = stock + p_qty,
+         cost  = case when p_cost > 0 then p_cost else cost end
+   where id = v_prod.id and shop_id = v_shop;
+
+  return v_pur;
+end $$;
+revoke all on function public.stock_in(uuid,date,numeric,numeric,text,text) from public, anon;
+grant execute on function public.stock_in(uuid,date,numeric,numeric,text,text) to authenticated;
+
+-- ---------- stock_adjust: adjustment record + stock, atomically ----------
+-- Returns the inserted stock_adjustments row. Stock can never go negative.
+create or replace function public.stock_adjust(
+  p_product_id uuid, p_date date, p_qty_change numeric,
+  p_reason text, p_note text
+) returns public.stock_adjustments
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop uuid := public.auth_shop_id();
+  v_prod public.products;
+  v_adj  public.stock_adjustments;
+begin
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+  if p_qty_change is null or p_qty_change = 0 then
+    raise exception 'Quantity change cannot be zero';
+  end if;
+
+  select * into v_prod from public.products
+   where id = p_product_id and shop_id = v_shop for update;
+  if not found then raise exception 'Product not found in your shop'; end if;
+  if v_prod.stock + p_qty_change < 0 then
+    raise exception 'Adjustment would make stock of "%" negative (% in stock)',
+      v_prod.name, v_prod.stock;
+  end if;
+
+  insert into public.stock_adjustments (
+    shop_id, date, product_id, product_name, qty_change, reason, note
+  ) values (
+    v_shop, coalesce(p_date, current_date), v_prod.id, v_prod.name,
+    p_qty_change, coalesce(nullif(btrim(p_reason), ''), 'other'),
+    coalesce(p_note, '')
+  ) returning * into v_adj;
+
+  update public.products set stock = stock + p_qty_change
+   where id = v_prod.id and shop_id = v_shop;
+
+  return v_adj;
+end $$;
+revoke all on function public.stock_adjust(uuid,date,numeric,text,text) from public, anon;
+grant execute on function public.stock_adjust(uuid,date,numeric,text,text) to authenticated;
+
+-- ---------- delete_invoice: restore stock, then delete ----------
+-- Returns true. Credit notes on the invoice are deleted with it (the app's
+-- confirm dialog must say so). The invoice number is NOT reused, so the
+-- numbering sequence keeps a gap where the deleted bill was.
+create or replace function public.delete_invoice(p_id uuid)
+returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  v_shop uuid := public.auth_shop_id();
+  v_inv  public.invoices;
+  it     jsonb;
+  v_pid  text;
+begin
+  if v_shop is null then raise exception 'No shop for current user'; end if;
+
+  select * into v_inv from public.invoices
+   where id = p_id and shop_id = v_shop for update;
+  if not found then raise exception 'Invoice not found'; end if;
+
+  for it in select * from jsonb_array_elements(coalesce(v_inv.items, '[]'::jsonb)) loop
+    v_pid := nullif(btrim(coalesce(it->>'productId', '')), '');
+    if v_pid is not null
+       and v_pid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+       and jsonb_typeof(it->'qty') = 'number' then
+      update public.products
+         set stock = stock + (it->>'qty')::numeric
+       where id = v_pid::uuid and shop_id = v_shop;
+    end if;
+  end loop;
+
+  delete from public.credit_notes where invoice_id = p_id and shop_id = v_shop;
+  delete from public.invoices     where id = p_id and shop_id = v_shop;
+
+  return true;
+end $$;
+revoke all on function public.delete_invoice(uuid) from public, anon;
+grant execute on function public.delete_invoice(uuid) to authenticated;
+
+-- ---------- public_invoice: shareable customer link, no login ----------
+-- Whitelist only. Deliberately NOT returned: shop_id, customer_id, customer
+-- phone/GSTIN/address, paid and the payments list. The customer sees the
+-- bill, the credit-note total and the amount still due
+-- (due = total - paid - credit notes, never below 0).
+create or replace function public.public_invoice(p_id uuid)
+returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'invoice', jsonb_build_object(
+      'id',             i.id,
+      'no',             i.no,
+      'date',           i.date,
+      'customer_name',  i.customer_name,
+      'customer_state', i.customer_state,
+      'items',          i.items,
+      'inter_state',    coalesce(i.inter_state, false),
+      'no_tax',         coalesce(i.no_tax, false),
+      'taxable',        i.taxable,
+      'cgst',           i.cgst,
+      'sgst',           i.sgst,
+      'igst',           i.igst,
+      'round',          i.round,
+      'total',          i.total,
+      'pay_mode',       i.pay_mode,
+      'credit_total',   round(coalesce(cn.credit_total, 0), 2),
+      'due',            greatest(
+                          round(coalesce(i.total, 0) - coalesce(i.paid, 0)
+                                - coalesce(cn.credit_total, 0), 2), 0)
+    ),
+    'shop', jsonb_build_object(
+      'name',          s.name,
+      'address',       s.address,
+      'pin',           s.pin,
+      'gstin',         s.gstin,
+      'state',         s.state,
+      'phone',         s.phone,
+      'logo_url',      s.logo_url,
+      'upi_qr_url',    s.upi_qr_url,
+      'upi_id',        s.upi_id,
+      'terms',         coalesce(s.terms, ''),
+      'signature_url', s.signature_url
+    )
+  )
+  from public.invoices i
+  join public.shops s on s.id = i.shop_id
+  left join lateral (
+    select sum(total) as credit_total
+      from public.credit_notes
+     where invoice_id = i.id
+  ) cn on true
+  where i.id = p_id
+$$;
+revoke all on function public.public_invoice(uuid) from public;
+grant execute on function public.public_invoice(uuid) to anon, authenticated;
+
+-- ============================================================
+--  5. ROW LEVEL SECURITY — every shop sees only its own rows
+-- ============================================================
+alter table public.shops             enable row level security;
+alter table public.profiles          enable row level security;
+alter table public.products          enable row level security;
+alter table public.customers         enable row level security;
+alter table public.invoices          enable row level security;
+alter table public.purchases         enable row level security;
+alter table public.credit_notes      enable row level security;
+alter table public.cash_register     enable row level security;
+alter table public.stock_adjustments enable row level security;
+alter table public.expenses          enable row level security;
+
+-- shops: a user sees / edits only their own shop
+drop policy if exists shops_rw on public.shops;
+create policy shops_rw on public.shops
+  for all using (id = public.auth_shop_id())
+  with check (id = public.auth_shop_id());
+
+-- profiles: SELECT own row only. No client insert/update/delete at all —
+-- the signup trigger (security definer) creates the row, and nobody can
+-- repoint their profile at another shop. This is the P0 takeover fix.
+drop policy if exists profiles_rw on public.profiles;
+drop policy if exists profiles_select on public.profiles;
+create policy profiles_select on public.profiles
+  for select to authenticated using (id = auth.uid());
+revoke insert, update, delete on public.profiles from anon, authenticated;
+grant select on public.profiles to authenticated;
+
+-- generic per-shop tables
+drop policy if exists products_rw on public.products;
+create policy products_rw on public.products
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists customers_rw on public.customers;
+create policy customers_rw on public.customers
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists invoices_rw on public.invoices;
+create policy invoices_rw on public.invoices
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists purchases_rw on public.purchases;
+create policy purchases_rw on public.purchases
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists credit_notes_rw on public.credit_notes;
+create policy credit_notes_rw on public.credit_notes
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists cash_register_rw on public.cash_register;
+create policy cash_register_rw on public.cash_register
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists stock_adjustments_rw on public.stock_adjustments;
+create policy stock_adjustments_rw on public.stock_adjustments
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+drop policy if exists expenses_rw on public.expenses;
+create policy expenses_rw on public.expenses
+  for all using (shop_id = public.auth_shop_id())
+  with check (shop_id = public.auth_shop_id());
+
+-- ============================================================
+--  6. STORAGE: shop-assets bucket (logo / UPI QR / signature)
+--  Public read (the images appear on printed/shared invoices), but a shop
+--  can only write inside its own folder: "<shop_id>/logo-....png".
+-- ============================================================
+insert into storage.buckets (id, name, public)
+values ('shop-assets', 'shop-assets', true)
+on conflict (id) do nothing;
+
+-- 2 MB limit, images only. Guarded: if the SQL-editor role cannot update
+-- storage.buckets on this project, the migration still succeeds and a
+-- NOTICE tells you to set the same limits in Storage > shop-assets >
+-- Settings (file size limit 2 MB; allowed MIME types image/png,
+-- image/jpeg, image/webp).
+do $$
+begin
+  update storage.buckets
+     set public = true,
+         file_size_limit = 2097152,
+         allowed_mime_types = array['image/png', 'image/jpeg', 'image/webp']
+   where id = 'shop-assets';
+exception when others then
+  raise notice 'Could not set shop-assets size/MIME limits (%). Set them in Storage > shop-assets > Settings: 2 MB, image/png, image/jpeg, image/webp.', sqlerrm;
+end $$;
+
+drop policy if exists shop_assets_read on storage.objects;
+create policy shop_assets_read on storage.objects
+  for select using (bucket_id = 'shop-assets');
+
+drop policy if exists shop_assets_write on storage.objects;
+create policy shop_assets_write on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'shop-assets'
+    and (storage.foldername(name))[1] = public.auth_shop_id()::text
+  );
+
+drop policy if exists shop_assets_update on storage.objects;
+create policy shop_assets_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'shop-assets'
+    and (storage.foldername(name))[1] = public.auth_shop_id()::text
+  )
+  with check (
+    bucket_id = 'shop-assets'
+    and (storage.foldername(name))[1] = public.auth_shop_id()::text
+  );
+
+drop policy if exists shop_assets_delete on storage.objects;
+create policy shop_assets_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'shop-assets'
+    and (storage.foldername(name))[1] = public.auth_shop_id()::text
+  );
+
+-- ============================================================
+--  7. CHECK CONSTRAINTS + UNIQUE NUMBER INDEXES (existing databases)
+--  Each constraint is added NOT VALID (if missing) and then validated
+--  inside an exception handler. If old rows break a rule (negative stock,
+--  GST 999, an overpaid bill, duplicate numbers from the old credit-note
+--  bug...), the migration still succeeds: you get a NOTICE naming the
+--  constraint/index, the rule is enforced for all new and updated rows,
+--  and re-running this file after fixing/deleting those rows completes
+--  the validation / creates the unique index. Watch the SQL editor's
+--  "Messages" output for these NOTICEs.
+-- ============================================================
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'shops_next_invoice_no_positive' and conrelid = 'public.shops'::regclass
+  ) then
+    alter table public.shops
+      add constraint shops_next_invoice_no_positive check (next_invoice_no > 0) not valid;
+  end if;
+  begin
+    alter table public.shops validate constraint shops_next_invoice_no_positive;
+  exception when others then
+    raise notice 'Constraint shops_next_invoice_no_positive on shops is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'shops_next_credit_note_no_positive' and conrelid = 'public.shops'::regclass
+  ) then
+    alter table public.shops
+      add constraint shops_next_credit_note_no_positive check (next_credit_note_no > 0) not valid;
+  end if;
+  begin
+    alter table public.shops validate constraint shops_next_credit_note_no_positive;
+  exception when others then
+    raise notice 'Constraint shops_next_credit_note_no_positive on shops is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'products_price_nonneg' and conrelid = 'public.products'::regclass
+  ) then
+    alter table public.products
+      add constraint products_price_nonneg check (price >= 0) not valid;
+  end if;
+  begin
+    alter table public.products validate constraint products_price_nonneg;
+  exception when others then
+    raise notice 'Constraint products_price_nonneg on products is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'products_gst_slab' and conrelid = 'public.products'::regclass
+  ) then
+    alter table public.products
+      add constraint products_gst_slab check (gst in (0, 5, 12, 18, 28)) not valid;
+  end if;
+  begin
+    alter table public.products validate constraint products_gst_slab;
+  exception when others then
+    raise notice 'Constraint products_gst_slab on products is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'products_stock_nonneg' and conrelid = 'public.products'::regclass
+  ) then
+    alter table public.products
+      add constraint products_stock_nonneg check (stock >= 0) not valid;
+  end if;
+  begin
+    alter table public.products validate constraint products_stock_nonneg;
+  exception when others then
+    raise notice 'Constraint products_stock_nonneg on products is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'products_low_nonneg' and conrelid = 'public.products'::regclass
+  ) then
+    alter table public.products
+      add constraint products_low_nonneg check (low >= 0) not valid;
+  end if;
+  begin
+    alter table public.products validate constraint products_low_nonneg;
+  exception when others then
+    raise notice 'Constraint products_low_nonneg on products is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'products_cost_nonneg' and conrelid = 'public.products'::regclass
+  ) then
+    alter table public.products
+      add constraint products_cost_nonneg check (cost >= 0) not valid;
+  end if;
+  begin
+    alter table public.products validate constraint products_cost_nonneg;
+  exception when others then
+    raise notice 'Constraint products_cost_nonneg on products is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'customers_gstin_format' and conrelid = 'public.customers'::regclass
+  ) then
+    alter table public.customers
+      add constraint customers_gstin_format check (gstin is null or gstin = '' or gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$') not valid;
+  end if;
+  begin
+    alter table public.customers validate constraint customers_gstin_format;
+  exception when others then
+    raise notice 'Constraint customers_gstin_format on customers is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'invoices_amounts_nonneg' and conrelid = 'public.invoices'::regclass
+  ) then
+    alter table public.invoices
+      add constraint invoices_amounts_nonneg check (coalesce(taxable, 0) >= 0 and coalesce(cgst, 0) >= 0 and coalesce(sgst, 0) >= 0 and coalesce(igst, 0) >= 0 and coalesce(total, 0) >= 0 and coalesce(paid, 0) >= 0) not valid;
+  end if;
+  begin
+    alter table public.invoices validate constraint invoices_amounts_nonneg;
+  exception when others then
+    raise notice 'Constraint invoices_amounts_nonneg on invoices is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'invoices_paid_within_total' and conrelid = 'public.invoices'::regclass
+  ) then
+    alter table public.invoices
+      add constraint invoices_paid_within_total check (coalesce(paid, 0) <= coalesce(total, 0) + 0.01) not valid;
+  end if;
+  begin
+    alter table public.invoices validate constraint invoices_paid_within_total;
+  exception when others then
+    raise notice 'Constraint invoices_paid_within_total on invoices is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'invoices_pay_mode_valid' and conrelid = 'public.invoices'::regclass
+  ) then
+    alter table public.invoices
+      add constraint invoices_pay_mode_valid check (pay_mode is null or pay_mode in ('Cash', 'UPI', 'Card', 'Credit')) not valid;
+  end if;
+  begin
+    alter table public.invoices validate constraint invoices_pay_mode_valid;
+  exception when others then
+    raise notice 'Constraint invoices_pay_mode_valid on invoices is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'purchases_qty_positive' and conrelid = 'public.purchases'::regclass
+  ) then
+    alter table public.purchases
+      add constraint purchases_qty_positive check (qty > 0) not valid;
+  end if;
+  begin
+    alter table public.purchases validate constraint purchases_qty_positive;
+  exception when others then
+    raise notice 'Constraint purchases_qty_positive on purchases is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'purchases_cost_nonneg' and conrelid = 'public.purchases'::regclass
+  ) then
+    alter table public.purchases
+      add constraint purchases_cost_nonneg check (cost >= 0) not valid;
+  end if;
+  begin
+    alter table public.purchases validate constraint purchases_cost_nonneg;
+  exception when others then
+    raise notice 'Constraint purchases_cost_nonneg on purchases is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'credit_notes_total_nonneg' and conrelid = 'public.credit_notes'::regclass
+  ) then
+    alter table public.credit_notes
+      add constraint credit_notes_total_nonneg check (total >= 0) not valid;
+  end if;
+  begin
+    alter table public.credit_notes validate constraint credit_notes_total_nonneg;
+  exception when others then
+    raise notice 'Constraint credit_notes_total_nonneg on credit_notes is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'cash_register_amounts_nonneg' and conrelid = 'public.cash_register'::regclass
+  ) then
+    alter table public.cash_register
+      add constraint cash_register_amounts_nonneg check (opening >= 0 and expenses >= 0 and closing >= 0) not valid;
+  end if;
+  begin
+    alter table public.cash_register validate constraint cash_register_amounts_nonneg;
+  exception when others then
+    raise notice 'Constraint cash_register_amounts_nonneg on cash_register is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'stock_adjustments_qty_change_nonzero' and conrelid = 'public.stock_adjustments'::regclass
+  ) then
+    alter table public.stock_adjustments
+      add constraint stock_adjustments_qty_change_nonzero check (qty_change <> 0) not valid;
+  end if;
+  begin
+    alter table public.stock_adjustments validate constraint stock_adjustments_qty_change_nonzero;
+  exception when others then
+    raise notice 'Constraint stock_adjustments_qty_change_nonzero on stock_adjustments is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'expenses_amount_positive' and conrelid = 'public.expenses'::regclass
+  ) then
+    alter table public.expenses
+      add constraint expenses_amount_positive check (amount > 0) not valid;
+  end if;
+  begin
+    alter table public.expenses validate constraint expenses_amount_positive;
+  exception when others then
+    raise notice 'Constraint expenses_amount_positive on expenses is NOT VALID yet (existing rows break it: %). Fix those rows, then re-run this file.', sqlerrm;
+  end;
+end $$;
+
+-- One invoice number / credit-note number per shop, ever. Guarded the same
+-- way: pre-existing duplicates (the old credit-note numbering bug created
+-- them) produce a NOTICE instead of failing the migration. The RPCs number
+-- under the shop row lock, so no NEW duplicates can appear meanwhile.
+do $$
+begin
+  create unique index if not exists invoices_shop_no_uidx
+    on public.invoices (shop_id, no);
+exception when others then
+  raise notice 'Unique index invoices_shop_no_uidx not created (duplicate invoice numbers exist: %). Remove the duplicates, then re-run this file.', sqlerrm;
+end $$;
+
+do $$
+begin
+  create unique index if not exists credit_notes_shop_no_uidx
+    on public.credit_notes (shop_id, no);
+exception when others then
+  raise notice 'Unique index credit_notes_shop_no_uidx not created (duplicate credit-note numbers exist: %). Renumber/remove the duplicates, then re-run this file.', sqlerrm;
+end $$;

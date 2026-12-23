@@ -6,19 +6,28 @@ import { signOut } from "@/actions/auth";
 import { CommandPalette, type Command } from "./CommandPalette";
 import { ShortcutsHelp } from "./ShortcutsHelp";
 import ThemeToggle from "./_client/ThemeToggle";
+import Icon, { type IconName } from "@/components/icons";
 
-const NAV = [
-  { href: "/dashboard", icon: "📊", label: "Dashboard", keys: "g d" },
-  { href: "/billing", icon: "💳", label: "Billing", keys: "g b" },
-  { href: "/invoices", icon: "📄", label: "Invoices", keys: "g i" },
-  { href: "/dues", icon: "💰", label: "Dues & Payments", keys: "g u" },
-  { href: "/register", icon: "🧮", label: "Cash Register", keys: "g r" },
-  { href: "/expenses", icon: "💸", label: "Expenses", keys: "g e" },
-  { href: "/products", icon: "📦", label: "Products", keys: "g p" },
-  { href: "/purchases", icon: "📥", label: "Stock In", keys: "g s" },
-  { href: "/customers", icon: "👤", label: "Customers", keys: "g c" },
-  { href: "/reports", icon: "📈", label: "Reports", keys: "g t" },
-  { href: "/settings", icon: "⚙️", label: "Settings", keys: "g ," },
+const NAV: { href: string; icon: IconName; label: string; keys: string }[] = [
+  { href: "/dashboard", icon: "dashboard", label: "Dashboard", keys: "g d" },
+  { href: "/billing", icon: "billing", label: "Billing", keys: "g b" },
+  { href: "/invoices", icon: "invoices", label: "Invoices", keys: "g i" },
+  { href: "/dues", icon: "dues", label: "Dues & Payments", keys: "g u" },
+  { href: "/register", icon: "register", label: "Cash Register", keys: "g r" },
+  { href: "/expenses", icon: "expenses", label: "Expenses", keys: "g e" },
+  { href: "/products", icon: "products", label: "Products", keys: "g p" },
+  { href: "/purchases", icon: "stock", label: "Stock In", keys: "g s" },
+  { href: "/customers", icon: "customers", label: "Customers", keys: "g c" },
+  { href: "/reports", icon: "reports", label: "Reports", keys: "g t" },
+  { href: "/settings", icon: "settings", label: "Settings", keys: "g ," },
+];
+
+// Thumb-reach bottom bar on phones; "More" opens the full menu drawer.
+const BOTTOM_NAV: { href: string; icon: IconName; label: string }[] = [
+  { href: "/dashboard", icon: "dashboard", label: "Home" },
+  { href: "/billing", icon: "billing", label: "Billing" },
+  { href: "/invoices", icon: "invoices", label: "Invoices" },
+  { href: "/products", icon: "products", label: "Products" },
 ];
 
 // g + letter -> destination
@@ -26,6 +35,25 @@ const GO: Record<string, string> = {
   d: "/dashboard", b: "/billing", i: "/invoices", u: "/dues", r: "/register",
   e: "/expenses", p: "/products", s: "/purchases", c: "/customers", t: "/reports", ",": "/settings",
 };
+
+/** Drop every SW cache before signing out so nothing shop-related lingers on a shared computer. */
+async function clearCaches() {
+  try {
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_CACHES" });
+    sessionStorage.removeItem("hisab-cart");
+  } catch {
+    // Cache clearing is best-effort; sign-out must still proceed.
+  }
+}
+
+async function clearCachesThenSignOut() {
+  await clearCaches();
+  await signOut();
+}
 
 function isTyping() {
   const el = document.activeElement as HTMLElement | null;
@@ -52,7 +80,7 @@ export default function AppShell({
     { id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") },
     { id: "menu", label: "Toggle Menu", hint: "Action", keys: "m", perform: () => setOpen((o) => !o) },
     { id: "help", label: "Keyboard Shortcuts", hint: "Action", keys: "?", perform: () => setHelpOpen(true) },
-    { id: "signout", label: "Sign Out", hint: "Action", perform: () => { signOut(); } },
+    { id: "signout", label: "Sign Out", hint: "Action", perform: () => { void clearCachesThenSignOut(); } },
   ], [router]);
 
   const onKey = useCallback((e: KeyboardEvent) => {
@@ -101,7 +129,8 @@ export default function AppShell({
       <aside className={"side no-print" + (open ? " open" : "")}>
         <div style={{ padding: "24px 20px 20px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <img src="/logo.svg" alt="Hisab" width={40} height={40} style={{ borderRadius: 12, display: "block" }} />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.svg" alt="Hisab logo" width={40} height={40} style={{ borderRadius: 12, display: "block" }} />
             <div>
               <b style={{ fontSize: 17, color: "#fff", display: "block", letterSpacing: 0.2 }}>Hisab</b>
               <span style={{ fontSize: 11, color: "#94a3b8" }}>POS &amp; GST Invoicing</span>
@@ -113,7 +142,7 @@ export default function AppShell({
           {NAV.map((n) => {
             const active = path === n.href || path.startsWith(n.href + "/");
             return (
-              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} style={{
+              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} style={{
                 display: "flex", alignItems: "center", gap: 12, padding: "11px 14px",
                 color: active ? "#fff" : "#94a3b8", fontSize: 13.5, fontWeight: 600,
                 borderRadius: 10, marginBottom: 3, textDecoration: "none",
@@ -125,7 +154,7 @@ export default function AppShell({
               }} onMouseLeave={(e) => {
                 if (!active) e.currentTarget.style.background = "transparent";
               }}>
-                <span style={{ fontSize: 16, width: 22, textAlign: "center" }}>{n.icon}</span>
+                <span style={{ width: 22, display: "flex", justifyContent: "center" }}><Icon name={n.icon} size={19} /></span>
                 <span style={{ flex: 1 }}>{n.label}</span>
                 <kbd style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "rgba(148,163,184,.14)", borderRadius: 5, padding: "1px 5px" }}>{n.keys}</kbd>
               </Link>
@@ -139,7 +168,7 @@ export default function AppShell({
             borderRadius: 9, padding: "9px", fontSize: 11.5, fontWeight: 600, cursor: "pointer",
             transition: "background .15s",
           }} onMouseEnter={(e) => e.currentTarget.style.background = "rgba(148,163,184,.16)"} onMouseLeave={(e) => e.currentTarget.style.background = "rgba(148,163,184,.10)"}>
-            ⌨️ Shortcuts (press ?)
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><Icon name="keyboard" size={16} /> Shortcuts (press ?)</span>
           </button>
         </div>
       </aside>
@@ -154,7 +183,10 @@ export default function AppShell({
             </button>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: "var(--txt)" }}>{shop.name}</div>
-              <small style={{ color: "var(--mut)", fontSize: 11 }}>{shop.state}{shop.gstin ? " · " + shop.gstin : ""}</small>
+              <small style={{ color: "var(--mut)", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>
+                {shop.state}
+                {shop.gstin ? <span className="hide-sm">{" · " + shop.gstin}</span> : null}
+              </small>
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -164,13 +196,34 @@ export default function AppShell({
               <kbd style={{ fontSize: 11, fontWeight: 700, color: "var(--mut)", background: "#fff", border: "1px solid var(--line)", borderRadius: 5, padding: "1px 6px" }}>⌘K</kbd>
             </button>
             <ThemeToggle />
-            <form action={signOut}>
+            <form
+              action={async () => {
+                await clearCaches();
+                await signOut();
+              }}
+            >
               <button className="btn btn-sm btn-ghost" type="submit">Sign out</button>
             </form>
           </div>
         </header>
         <main className="content-pad">{children}</main>
       </div>
+
+      <nav className="bottom-nav no-print" aria-label="Main">
+        {BOTTOM_NAV.map((n) => {
+          const active = path === n.href || path.startsWith(n.href + "/");
+          return (
+            <Link key={n.href} href={n.href} className={active ? "active" : undefined} aria-current={active ? "page" : undefined}>
+              <Icon name={n.icon} size={22} />
+              {n.label}
+            </Link>
+          );
+        })}
+        <button type="button" onClick={() => setOpen(true)} aria-label="More menu">
+          <Icon name="more" size={22} />
+          More
+        </button>
+      </nav>
 
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} commands={commands} />
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />

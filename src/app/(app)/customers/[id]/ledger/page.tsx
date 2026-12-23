@@ -1,32 +1,52 @@
 import { createClient } from "@/lib/supabase/server";
-import { money, fmtDate } from "@/lib/gst";
-import type { Customer, Invoice, CreditNote } from "@/lib/types";
+import { money, fmtDate, DUE_EPS } from "@/lib/gst";
+import { fetchAll } from "@/lib/fetchAll";
+import DbError from "@/components/DbError";
+import type { Customer, Payment } from "@/lib/types";
 import { notFound } from "next/navigation";
 import LedgerActions from "./LedgerActions";
 
 export const dynamic = "force-dynamic";
 
 type Entry = { date: string; type: string; ref: string; debit: number; credit: number };
+type InvoiceLite = { id: string; no: string; date: string; total: number; payments: Payment[] };
+type CreditNoteLite = { id: string; no: string; date: string; total: number; reason: string };
 
 export default async function CustomerLedger({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const supabase = await createClient();
 
-  const [{ data: cust }, { data: invData }, { data: cnData }] = await Promise.all([
-    supabase.from("customers").select("*").eq("id", id).single(),
-    supabase.from("invoices").select("*").eq("customer_id", id),
-    supabase.from("credit_notes").select("*").eq("shop_id", (await supabase.auth.getUser()).data.user ? undefined : undefined),
+  const [{ data: cust, error: custErr }, invoicesRes] = await Promise.all([
+    supabase.from("customers").select("id,name,phone,gstin,state,address").eq("id", id).single(),
+    fetchAll<InvoiceLite>((f, t) =>
+      supabase
+        .from("invoices")
+        .select("id,no,date,total,payments")
+        .eq("customer_id", id)
+        .order("date", { ascending: true })
+        .range(f, t)
+    ),
   ]);
   if (!cust) notFound();
   const customer = cust as Customer;
-  const invoices = (invData || []) as Invoice[];
+  const invoices = invoicesRes.rows;
 
-  // get credit notes linked to this customer's invoices
-  const invoiceIds = invoices.map((i) => i.id);
-  let creditNotes: CreditNote[] = [];
-  if (invoiceIds.length) {
-    const { data: cn } = await supabase.from("credit_notes").select("*").in("invoice_id", invoiceIds);
-    creditNotes = (cn || []) as CreditNote[];
+  // Credit notes linked to this customer's invoices.
+  let creditNotes: CreditNoteLite[] = [];
+  let cnError: { message: string } | null = null;
+  if (invoices.length) {
+    const invoiceIds = invoices.map((i) => i.id);
+    const res = await fetchAll<CreditNoteLite>((f, t) =>
+      supabase
+        .from("credit_notes")
+        .select("id,no,date,total,reason")
+        .in("invoice_id", invoiceIds)
+        .order("date", { ascending: true })
+        .range(f, t)
+    );
+    creditNotes = res.rows;
+    // A missing credit_notes table (migration pending) shouldn't break the ledger.
+    cnError = res.error && !res.error.message.toLowerCase().includes("does not exist") ? res.error : null;
   }
 
   const entries: Entry[] = [];
@@ -50,6 +70,9 @@ export default async function CustomerLedger({ params }: { params: Promise<{ id:
   return (
     <div className="animate-fade-in">
       <LedgerActions />
+      <DbError error={custErr} what="Customer" />
+      <DbError error={invoicesRes.error} what="Invoices" />
+      <DbError error={cnError} what="Credit notes" />
 
       <div className="inv-page">
         <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 14, borderBottom: "3px solid var(--brand)", paddingBottom: 16, marginBottom: 18 }}>
@@ -63,14 +86,14 @@ export default async function CustomerLedger({ params }: { params: Promise<{ id:
           </div>
           <div style={{ textAlign: "right" }}>
             <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700, textTransform: "uppercase", letterSpacing: ".5px" }}>Outstanding Balance</div>
-            <div style={{ fontSize: 28, fontWeight: 800, color: balance > 0.5 ? "var(--red)" : "var(--green)", letterSpacing: -0.5, marginTop: 4 }}>{money(balance)}</div>
+            <div style={{ fontSize: 28, fontWeight: 800, color: balance > DUE_EPS ? "var(--red)" : "var(--green)", letterSpacing: -0.5, marginTop: 4 }}>{money(balance)}</div>
           </div>
         </div>
 
         <div className="row-3" style={{ marginBottom: 18 }}>
           <Stat label="Total Billed" value={money(totalBilled)} />
-          <Stat label="Total Paid" value={money(totalPaid)} />
-          <Stat label="Balance Due" value={money(balance)} danger={balance > 0.5} />
+          <Stat label="Total Paid (incl. credit notes)" value={money(totalPaid)} />
+          <Stat label="Balance Due" value={money(balance)} danger={balance > DUE_EPS} />
         </div>
 
         <div className="inv-table-wrap">
@@ -91,7 +114,7 @@ export default async function CustomerLedger({ params }: { params: Promise<{ id:
                     <td style={{ color: "#64748b" }}>{e.ref}</td>
                     <td className="r" style={{ fontWeight: 600 }}>{e.debit ? money(e.debit) : "—"}</td>
                     <td className="r" style={{ fontWeight: 600 }}>{e.credit ? money(e.credit) : "—"}</td>
-                    <td className="r" style={{ fontWeight: 800, color: running > 0.5 ? "var(--red)" : "var(--green)" }}>{money(running)}</td>
+                    <td className="r" style={{ fontWeight: 800, color: running > DUE_EPS ? "var(--red)" : "var(--green)" }}>{money(running)}</td>
                   </tr>
                 );
               })}
@@ -102,7 +125,7 @@ export default async function CustomerLedger({ params }: { params: Promise<{ id:
                 <td colSpan={3} style={{ paddingTop: 10 }}>Total</td>
                 <td className="r" style={{ paddingTop: 10 }}>{money(totalBilled)}</td>
                 <td className="r" style={{ paddingTop: 10 }}>{money(totalPaid)}</td>
-                <td className="r" style={{ color: balance > 0.5 ? "var(--red)" : "var(--green)", paddingTop: 10 }}>{money(balance)}</td>
+                <td className="r" style={{ color: balance > DUE_EPS ? "var(--red)" : "var(--green)", paddingTop: 10 }}>{money(balance)}</td>
               </tr>
             </tfoot>
           </table>

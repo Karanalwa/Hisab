@@ -1,14 +1,25 @@
 "use client";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { createCreditNote } from "@/actions/creditNotes";
 import { money, todayISO } from "@/lib/gst";
+import { Modal, FormError } from "@/components/ui";
 import type { Invoice, InvoiceItem } from "@/lib/types";
 
 type ReturnLine = InvoiceItem & { returnQty: number; maxQty: number };
 
-export default function CreditNoteModal({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
+export default function CreditNoteModal({
+  invoice,
+  onClose,
+  onSaved,
+}: {
+  invoice: Invoice;
+  onClose: () => void;
+  onSaved?: () => void;
+}) {
+  const router = useRouter();
   const [items, setItems] = useState<ReturnLine[]>(
-    invoice.items.map((it) => ({ ...it, returnQty: 0, maxQty: it.qty }))
+    (invoice.items || []).map((it) => ({ ...it, returnQty: 0, maxQty: it.qty }))
   );
   const [date, setDate] = useState(todayISO());
   const [reason, setReason] = useState("");
@@ -16,7 +27,12 @@ export default function CreditNoteModal({ invoice, onClose }: { invoice: Invoice
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  const total = items.reduce((s, it) => s + it.returnQty * it.price * (1 + (invoice.no_tax ? 0 : it.gst) / 100), 0);
+  // Refund mirrors how the line was billed: discount first, then GST
+  // (unless the bill was no-tax).
+  const lineRefund = (it: ReturnLine) =>
+    it.returnQty * it.price * (1 - (it.disc || 0) / 100) *
+    (1 + (invoice.no_tax ? 0 : it.gst || 0) / 100);
+  const total = items.reduce((s, it) => s + lineRefund(it), 0);
 
   function setReturnQty(idx: number, qty: number) {
     setItems((prev) =>
@@ -27,94 +43,105 @@ export default function CreditNoteModal({ invoice, onClose }: { invoice: Invoice
   }
 
   async function submit(fd: FormData) {
+    if (busy) return;
     setErr("");
     const toReturn = items.filter((it) => it.returnQty > 0).map((it) => ({
       productId: it.productId,
       name: it.name,
+      hsn: it.hsn,
       price: it.price,
       gst: it.gst,
       qty: it.returnQty,
+      disc: it.disc || 0,
     }));
     if (!toReturn.length) { setErr("Select at least one item to return"); return; }
     setBusy(true);
     try {
       fd.append("items", JSON.stringify(toReturn));
       await createCreditNote(fd);
+      onSaved?.();
       onClose();
+      router.refresh();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr((e as Error).message || "Could not record the return.");
       setBusy(false);
     }
   }
 
   return (
-    <div onClick={onClose} className="modal-bg">
-      <div onClick={(e) => e.stopPropagation()} className="card modal-box">
-        <h3 style={{ fontWeight: 800, marginBottom: 6, fontSize: 17 }}>Record Sales Return</h3>
-        <p style={{ fontSize: 13.5, color: "var(--mut)", marginBottom: 16 }}>
-          <b style={{ color: "var(--txt)" }}>{invoice.no}</b> — {invoice.customer_name}
-        </p>
-        <form action={submit}>
-          <input type="hidden" name="invoice_id" value={invoice.id} />
-          <div style={{ marginBottom: 14 }}>
-            <label className="fld">Date</label>
-            <input className="inp" name="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </div>
+    <Modal title="Record Sales Return" onClose={() => !busy && onClose()}>
+      <p style={{ fontSize: 13.5, color: "var(--mut)", marginBottom: 16 }}>
+        <b style={{ color: "var(--txt)" }}>{invoice.no}</b> — {invoice.customer_name}. Returned
+        stock goes back into inventory and the amount is deducted from the customer&apos;s due.
+      </p>
+      <form action={submit}>
+        <input type="hidden" name="invoice_id" value={invoice.id} />
+        <FormError msg={err} />
+        <div style={{ marginBottom: 14 }}>
+          <label className="fld" htmlFor="cn-date">Date</label>
+          <input className="inp" id="cn-date" name="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+        </div>
 
-          <div style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 12, marginBottom: 14 }}>
-            {items.map((it, idx) => {
-              const lineTotal = it.returnQty * it.price * (1 + (invoice.no_tax ? 0 : it.gst) / 100);
-              return (
-                <div key={idx} style={{ padding: "10px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 12 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{it.name}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--mut)" }}>{money(it.price)} · Billed {it.qty} · GST {it.gst}%</div>
-                  </div>
-                  <input
-                    type="number"
-                    min={0}
-                    max={it.maxQty}
-                    value={it.returnQty}
-                    onChange={(e) => setReturnQty(idx, parseFloat(e.target.value) || 0)}
-                    className="inp"
-                    style={{ width: 64, textAlign: "center", padding: "6px 8px" }}
-                  />
-                  <div style={{ width: 80, textAlign: "right", fontWeight: 700, fontSize: 13 }}>{money(lineTotal)}</div>
+        <div style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 12, marginBottom: 14 }}>
+          {items.map((it, idx) => (
+            <div key={idx} style={{ padding: "10px 14px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div style={{ flex: 1, minWidth: 140 }}>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>{it.name}</div>
+                <div style={{ fontSize: 11.5, color: "var(--mut)" }}>
+                  {money(it.price)} · Billed {it.qty}
+                  {it.disc ? ` · Disc ${it.disc}%` : ""} · GST {invoice.no_tax ? 0 : it.gst}%
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="row-2" style={{ marginBottom: 14 }}>
-            <div>
-              <label className="fld">Reason</label>
-              <select className="inp" name="reason" value={reason} onChange={(e) => setReason(e.target.value)}>
-                <option value="">—</option>
-                <option value="Defective">Defective</option>
-                <option value="Wrong item">Wrong item</option>
-                <option value="Customer changed mind">Customer changed mind</option>
-                <option value="Expired">Expired</option>
-                <option value="Other">Other</option>
-              </select>
+              </div>
+              <label className="fld" htmlFor={`cn-qty-${idx}`} style={{ margin: 0 }}>Return qty</label>
+              <input
+                id={`cn-qty-${idx}`}
+                type="number"
+                min={0}
+                max={it.maxQty}
+                step="any"
+                value={it.returnQty}
+                onChange={(e) => setReturnQty(idx, parseFloat(e.target.value) || 0)}
+                className="inp"
+                style={{ width: 76, textAlign: "center", padding: "6px 8px" }}
+              />
+              <div style={{ width: 84, textAlign: "right", fontWeight: 700, fontSize: 13 }}>{money(lineRefund(it))}</div>
             </div>
-            <div>
-              <label className="fld">Note</label>
-              <input className="inp" name="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional…" />
-            </div>
-          </div>
+          ))}
+          {!items.length && (
+            <div style={{ padding: 16, color: "var(--mut)", fontSize: 13 }}>This invoice has no items to return.</div>
+          )}
+        </div>
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid var(--line)", paddingTop: 12, marginBottom: 14 }}>
-            <span style={{ fontSize: 13, color: "var(--mut)", fontWeight: 600 }}>Refund amount</span>
-            <span style={{ fontSize: 18, fontWeight: 800, color: "var(--brand)" }}>{money(total)}</span>
+        <div className="row-2" style={{ marginBottom: 14 }}>
+          <div>
+            <label className="fld" htmlFor="cn-reason">Reason</label>
+            <select className="inp" id="cn-reason" name="reason" value={reason} onChange={(e) => setReason(e.target.value)}>
+              <option value="">—</option>
+              <option value="Defective">Defective</option>
+              <option value="Wrong item">Wrong item</option>
+              <option value="Customer changed mind">Customer changed mind</option>
+              <option value="Expired">Expired</option>
+              <option value="Other">Other</option>
+            </select>
           </div>
+          <div>
+            <label className="fld" htmlFor="cn-note">Note</label>
+            <input className="inp" id="cn-note" name="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional…" />
+          </div>
+        </div>
 
-          {err && <p style={{ color: "var(--red)", fontSize: 13, marginBottom: 10, fontWeight: 600 }}>{err}</p>}
-          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-red" disabled={busy}>{busy ? "Saving…" : "Confirm Return"}</button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid var(--line)", paddingTop: 12, marginBottom: 14 }}>
+          <span style={{ fontSize: 13, color: "var(--mut)", fontWeight: 600 }}>Refund amount</span>
+          <span style={{ fontSize: 18, fontWeight: 800, color: "var(--brand)" }}>{money(total)}</span>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-red" disabled={busy || total <= 0} aria-busy={busy}>
+            {busy ? "Saving…" : "Confirm Return"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
