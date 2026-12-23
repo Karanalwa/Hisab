@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useRef } from "react";
 import { saveCashRegister } from "@/actions/cashRegister";
 import { money } from "@/lib/gst";
 import { Toast, useToast, FormError } from "@/components/ui";
@@ -40,6 +40,7 @@ export default function RegisterClient({
   const [expensesField, setExpensesField] = useState(String(manualExpenses || ""));
   const [closing, setClosing] = useState(String(closingInit || ""));
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
 
@@ -56,7 +57,8 @@ export default function RegisterClient({
   const diff = counted - expected;
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -66,7 +68,7 @@ export default function RegisterClient({
     } catch (e) {
       setErr((e as Error).message || "Could not save the register entry.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
