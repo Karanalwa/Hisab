@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { addPayment } from "@/actions/invoices";
 import { money, fmtDate, invoiceDue, todayISO } from "@/lib/gst";
 import { Modal, Toast, useToast, FormError } from "@/components/ui";
@@ -19,12 +19,14 @@ export type DueInvoice = {
 export default function DuesClient({ invoices }: { invoices: DueInvoice[] }) {
   const [active, setActive] = useState<DueInvoice | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
   const totalDue = invoices.reduce((s, i) => s + invoiceDue(i, i.creditTotal), 0);
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -35,7 +37,7 @@ export default function DuesClient({ invoices }: { invoices: DueInvoice[] }) {
     } catch (e) {
       setErr((e as Error).message || "Could not record the payment.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
