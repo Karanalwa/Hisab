@@ -9,12 +9,14 @@ import type { Product } from "@/lib/types";
 export default function StockInForm({ products }: { products: Omit<Product, "shop_id">[] }) {
   const ref = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
   const [toast, showToast] = useToast();
   useHotkey("a", () => ref.current?.querySelector<HTMLSelectElement>("select")?.focus());
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
     try {
@@ -25,7 +27,7 @@ export default function StockInForm({ products }: { products: Omit<Product, "sho
     } catch (e) {
       setErr((e as Error).message || "Could not record the purchase.");
     } finally {
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
