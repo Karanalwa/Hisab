@@ -3,54 +3,82 @@
 import { createClient } from "@/lib/supabase/server";
 import { getShop } from "@/lib/shop";
 import { revalidatePath } from "next/cache";
+import { todayISO } from "@/lib/gst";
+import {
+  friendlyDbError,
+  isMissingFunctionError,
+  isValidISODate,
+  type ActionResult,
+} from "@/lib/validate";
 
-export async function saveStockAdjustment(formData: FormData) {
+export async function saveStockAdjustment(formData: FormData): Promise<ActionResult> {
   const shop = await getShop();
-  if (!shop) throw new Error("Not authorized");
+  if (!shop) return { error: "Not authorized. Please sign in again." };
   const supabase = await createClient();
 
-  const productId = String(formData.get("product_id"));
-  const date = String(formData.get("date") || new Date().toISOString().slice(0, 10));
-  const qtyChange = parseFloat(String(formData.get("qty_change") || "0")) || 0;
-  const reason = String(formData.get("reason") || "other");
-  const note = String(formData.get("note") || "");
+  const productId = String(formData.get("product_id") || "");
+  const date = String(formData.get("date") || todayISO()).trim();
+  const qtyRaw = String(formData.get("qty_change") ?? "").trim();
+  const qtyChange = qtyRaw === "" ? NaN : parseFloat(qtyRaw);
+  const reason = String(formData.get("reason") || "other").trim() || "other";
+  const note = String(formData.get("note") || "").trim();
 
-  if (!productId) throw new Error("Select a product");
-  if (qtyChange === 0) throw new Error("Quantity change cannot be zero");
+  if (!productId) return { error: "Select a product." };
+  if (!isValidISODate(date)) return { error: "Enter a valid date." };
+  if (!Number.isFinite(qtyChange) || qtyChange === 0)
+    return { error: "Quantity change cannot be zero." };
 
-  // get product name for the record
   const { data: prod } = await supabase
     .from("products")
     .select("name, stock")
     .eq("id", productId)
     .eq("shop_id", shop.id)
     .single();
+  if (!prod) return { error: "Product not found." };
+  if ((prod.stock || 0) + qtyChange < 0)
+    return { error: "Adjustment would make stock negative." };
 
-  if (!prod) throw new Error("Product not found");
-  if (prod.stock + qtyChange < 0) throw new Error("Adjustment would make stock negative");
-
-  // create adjustment record
-  const { error: adjError } = await supabase.from("stock_adjustments").insert({
-    shop_id: shop.id,
-    date,
-    product_id: productId,
-    product_name: prod.name,
-    qty_change: qtyChange,
-    reason,
-    note,
+  // Preferred path: atomic RPC (records adjustment + moves stock together).
+  const { error: rpcError } = await supabase.rpc("stock_adjust", {
+    p_product_id: productId,
+    p_date: date,
+    p_qty_change: qtyChange,
+    p_reason: reason,
+    p_note: note,
   });
 
-  if (adjError) throw new Error(adjError.message);
+  if (rpcError && !isMissingFunctionError(rpcError)) {
+    return { error: friendlyDbError(rpcError, "Could not save the adjustment.") };
+  }
 
-  // update product stock
-  const { error: stockError } = await supabase
-    .from("products")
-    .update({ stock: prod.stock + qtyChange })
-    .eq("id", productId)
-    .eq("shop_id", shop.id);
+  if (rpcError) {
+    // Pre-migration fallback: manual insert + stock update with error checks.
+    const { error: adjError } = await supabase.from("stock_adjustments").insert({
+      shop_id: shop.id,
+      date,
+      product_id: productId,
+      product_name: prod.name,
+      qty_change: qtyChange,
+      reason,
+      note,
+    });
+    if (adjError)
+      return { error: friendlyDbError(adjError, "Could not save the adjustment.") };
 
-  if (stockError) throw new Error(stockError.message);
+    const { error: stockError } = await supabase
+      .from("products")
+      .update({ stock: (prod.stock || 0) + qtyChange })
+      .eq("id", productId)
+      .eq("shop_id", shop.id);
+    if (stockError)
+      return {
+        error:
+          "Adjustment was recorded but stock could not be updated. " +
+          friendlyDbError(stockError, "Please check the product stock."),
+      };
+  }
 
   revalidatePath("/products");
   revalidatePath("/dashboard");
+  return { ok: true };
 }
