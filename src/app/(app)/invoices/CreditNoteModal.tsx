@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createCreditNote } from "@/actions/creditNotes";
 import { money, todayISO } from "@/lib/gst";
@@ -25,6 +25,7 @@ export default function CreditNoteModal({
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   const [err, setErr] = useState("");
 
   // Refund mirrors how the line was billed: discount first, then GST
@@ -43,7 +44,8 @@ export default function CreditNoteModal({
   }
 
   async function submit(fd: FormData) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setErr("");
     const toReturn = items.filter((it) => it.returnQty > 0).map((it) => ({
       productId: it.productId,
@@ -54,7 +56,7 @@ export default function CreditNoteModal({
       qty: it.returnQty,
       disc: it.disc || 0,
     }));
-    if (!toReturn.length) { setErr("Select at least one item to return"); return; }
+    if (!toReturn.length) { busyRef.current = false; setErr("Select at least one item to return"); return; }
     setBusy(true);
     try {
       fd.append("items", JSON.stringify(toReturn));
@@ -64,7 +66,7 @@ export default function CreditNoteModal({
       router.refresh();
     } catch (e) {
       setErr((e as Error).message || "Could not record the return.");
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
 
