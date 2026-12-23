@@ -129,3 +129,5 @@ Your previous app stored data in `Alwa-Sales-Data/*.json`. To bring it in: sign 
 - Supabase free tier pauses a project after ~7 days of inactivity (auto-resumes on next request). A shop billing daily never triggers this.
 - Auth here is one login per shop (owner). Multiple staff logins/roles can be added on top of the existing `profiles.role` column.
 - Deleting an invoice restores its stock and deletes its credit notes, and its number is never reused (the sequence keeps a gap), which is the correct behaviour for GST records.
+
+<!-- deployed together: QA fixes + redesign + double-submit guard -->
