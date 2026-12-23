@@ -22,8 +22,8 @@ export default async function LoginPage({
   const next = safeNext(sp.next);
   return (
     <AuthShell
-      title="Hisab"
-      subtitle="POS & GST Invoicing"
+      title="Sign in to Hisab"
+      subtitle="Open your shop workspace."
       footer={
         <p style={{ textAlign: "center", fontSize: 13.5, marginTop: 18, color: "var(--mut)" }}>
           New shop?{" "}

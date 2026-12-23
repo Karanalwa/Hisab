@@ -138,22 +138,11 @@ export default function AppShell({
           </div>
         </div>
 
-        <nav style={{ flex: 1, padding: "8px 12px", overflow: "auto" }}>
+        <nav aria-label="Shop workspace" style={{ flex: 1, padding: "8px 12px", overflow: "auto" }}>
           {NAV.map((n) => {
             const active = path === n.href || path.startsWith(n.href + "/");
             return (
-              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} style={{
-                display: "flex", alignItems: "center", gap: 12, padding: "11px 14px",
-                color: active ? "#fff" : "#94a3b8", fontSize: 13.5, fontWeight: 600,
-                borderRadius: 10, marginBottom: 3, textDecoration: "none",
-                background: active ? "rgba(14,165,233,.18)" : "transparent",
-                border: active ? "1px solid rgba(14,165,233,.25)" : "1px solid transparent",
-                transition: "all .15s ease",
-              }} onMouseEnter={(e) => {
-                if (!active) e.currentTarget.style.background = "rgba(148,163,184,.10)";
-              }} onMouseLeave={(e) => {
-                if (!active) e.currentTarget.style.background = "transparent";
-              }}>
+              <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} className="workspace-link">
                 <span style={{ width: 22, display: "flex", justifyContent: "center" }}><Icon name={n.icon} size={19} /></span>
                 <span style={{ flex: 1 }}>{n.label}</span>
                 <kbd style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "rgba(148,163,184,.14)", borderRadius: 5, padding: "1px 5px" }}>{n.keys}</kbd>

@@ -34,7 +34,7 @@ export function AuthBanner({ error, msg }: { error?: string; msg?: string }) {
           role="status"
           style={{
             background: "var(--green-soft)",
-            color: "#047857",
+            color: "var(--green)",
             padding: "10px 14px",
             borderRadius: 10,
             fontSize: 13,
@@ -50,7 +50,7 @@ export function AuthBanner({ error, msg }: { error?: string; msg?: string }) {
           role="alert"
           style={{
             background: "var(--red-soft)",
-            color: "#b91c1c",
+            color: "var(--red)",
             padding: "10px 14px",
             borderRadius: 10,
             fontSize: 13,
@@ -93,18 +93,9 @@ export default function AuthShell({
   footer?: React.ReactNode;
 }) {
   return (
-    <div
-      style={{
-        minHeight: "100dvh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-        background: "linear-gradient(160deg, #0f172a, #1e293b 60%, #334155)",
-      }}
-    >
-      <div className="card" style={{ width: "100%", maxWidth: 420, padding: 32 }}>
-        <div style={{ textAlign: "center", marginBottom: 24 }}>
+    <main className="auth-stage">
+      <div className="auth-panel">
+        <div className="auth-heading">
           <Link href="/" aria-label="Hisab home">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -130,6 +121,6 @@ export default function AuthShell({
           </Link>
         </p>
       </div>
-    </div>
+    </main>
   );
 }
