@@ -133,9 +133,11 @@ export function DeleteButton({
   onError?: (msg: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // synchronous double-submit guard (state updates are async)
   async function onClick() {
-    if (busy) return;
-    if (!window.confirm(confirmText)) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    if (!window.confirm(confirmText)) { busyRef.current = false; return; }
     setBusy(true);
     try {
       const fd = new FormData();
@@ -143,14 +145,14 @@ export function DeleteButton({
       const res = await action(fd);
       if (res && res.error) {
         onError?.(res.error);
-        setBusy(false);
+        busyRef.current = false; setBusy(false);
         return;
       }
       onDone?.();
       // Stay busy: the row is about to disappear on revalidation.
     } catch (e) {
       onError?.((e as Error).message || "Delete failed. Please try again.");
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   }
   return (
