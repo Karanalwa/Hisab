@@ -39,7 +39,7 @@ export function CommandPalette({ open, onClose, commands }: { open: boolean; onC
   }
 
   return (
-    <div onClick={onClose} role="dialog" aria-label="Command palette" className="modal-bg" style={{ alignItems: "flex-start", paddingTop: "14vh" }}>
+    <div onClick={onClose} role="dialog" aria-modal="true" aria-label="Command palette" className="modal-bg" style={{ alignItems: "flex-start", paddingTop: "14vh" }}>
       <div onClick={(e) => e.stopPropagation()} className="card" style={{ width: "100%", maxWidth: 560, padding: 0, overflow: "hidden", boxShadow: "0 20px 60px rgba(15,23,42,.18)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 18px", borderBottom: "1px solid var(--line)" }}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" style={{ color: "var(--mut)", flexShrink: 0 }}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -49,6 +49,7 @@ export function CommandPalette({ open, onClose, commands }: { open: boolean; onC
             onChange={(e) => { setQ(e.target.value); setSel(0); }}
             onKeyDown={onKeyDown}
             placeholder="Type a page or action…"
+            aria-label="Search pages and actions"
             style={{ width: "100%", border: "none", fontSize: 15.5, outline: "none", background: "transparent", color: "var(--txt)" }}
           />
         </div>
