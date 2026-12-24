@@ -63,10 +63,12 @@ function isTyping() {
 export default function AppShell({
   shop,
   shopRole,
+  isPlatformAdmin,
   abilities,
   children,
 }: {
   shopRole?: string;
+  isPlatformAdmin: boolean;
   abilities?: string[];
   shop: { name: string; state: string; gstin: string };
   children: React.ReactNode;
@@ -82,7 +84,16 @@ export default function AppShell({
   const viewer = shopRole === "viewer";
   const custom = !!shopRole?.startsWith("custom:");
   const canBill = !viewer && (!custom || !!abilities?.includes("trade"));
-  const nav = useMemo(() => NAV.filter(n => custom ? (["/dashboard","/reports"].includes(n.href) || (n.href !== "/settings" && abilities?.includes(n.href === "/register" ? "register" : n.href === "/expenses" ? "expenses" : "trade"))) : viewer ? ["/dashboard","/reports"].includes(n.href) : shopRole !== "manager" || n.href !== "/settings"), [viewer, shopRole, custom, abilities]);
+  const nav = useMemo(() => {
+    const links = NAV.filter(n => custom ? (["/dashboard","/reports"].includes(n.href) || (n.href !== "/settings" && abilities?.includes(n.href === "/register" ? "register" : n.href === "/expenses" ? "expenses" : "trade"))) : viewer ? ["/dashboard","/reports"].includes(n.href) : shopRole !== "manager" || n.href !== "/settings");
+    if (shopRole === "owner") {
+      links.push({ href: "/team", icon: "customers", label: "Shop team", keys: "" });
+    }
+    if (isPlatformAdmin) {
+      links.push({ href: "/admin", icon: "settings", label: "Platform administration", keys: "" });
+    }
+    return links;
+  }, [viewer, shopRole, custom, abilities, isPlatformAdmin]);
   const commands: Command[] = useMemo(() => [
     ...nav.map((n) => ({ id: n.href, label: n.label, hint: "Go to", keys: n.keys, perform: () => router.push(n.href) })),
     ...(canBill ? [{ id: "new", label: "New Invoice", hint: "Action", keys: "n", perform: () => router.push("/billing") }] : []),
@@ -154,7 +165,7 @@ export default function AppShell({
               <Link key={n.href} href={n.href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined} className="workspace-link" data-section-start={["/products", "/reports"].includes(n.href) || undefined}>
                 <span style={{ width: 22, display: "flex", justifyContent: "center" }}><Icon name={n.icon} size={19} /></span>
                 <span style={{ flex: 1 }}>{n.label}</span>
-                <kbd style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "rgba(148,163,184,.14)", borderRadius: 5, padding: "1px 5px" }}>{n.keys}</kbd>
+                {n.keys && <kbd style={{ fontSize: 10, fontWeight: 700, color: "#64748b", background: "rgba(148,163,184,.14)", borderRadius: 5, padding: "1px 5px" }}>{n.keys}</kbd>}
               </Link>
             );
           })}

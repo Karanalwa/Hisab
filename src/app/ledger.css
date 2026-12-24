@@ -64,7 +64,6 @@ table.tbl td {padding-block:.8rem}
 .content-pad h2,.auth-heading h1,.ledger-legal h1 {text-wrap:balance}
 table.tbl th {font-variant-numeric:tabular-nums}
 .tbl-wrap {position:relative}
-.admin-entry {display:inline-block;margin-bottom:1rem;color:var(--brand);font-weight:650;text-decoration:underline;text-underline-offset:.2em}
 .workspace-notice {background:var(--brand-soft);border-inline-start:3px solid var(--brand);padding:.8rem 1rem;margin-bottom:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .management {max-width:68rem;margin-inline:auto}
@@ -75,4 +74,3 @@ table.tbl th {font-variant-numeric:tabular-nums}
 .management-form {display:flex;align-items:end;flex-wrap:wrap;gap:.75rem;margin-block:.85rem}
 .management-form label,.admin-directory td form label {display:grid;gap:.2rem;font-size:.85rem}
 .management-form input,.management-form select,.admin-directory td input {background:var(--panel);border:1px solid var(--line);border-radius:.4rem;padding:.55rem;max-width:100%}
-.admin-entry {margin-right:1rem}
